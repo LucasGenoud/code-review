@@ -10,7 +10,11 @@ import { defineTool, streamChat, type ModelConfig } from "./llm";
 // Fake OpenAI-compatible server. Asked "drop", it cuts the connection
 // mid-answer, like an overloaded LLM server; asked "long", it stops at its
 // output limit; asked "use-tools", it calls `ping` TOOL_ROUNDS times first;
-// asked "stall", it announces a next step without a tool call until nudged.
+// asked "stall", it announces a next step without a tool call until nudged;
+// asked "drift", the same after a long analysis, mid-paragraph; asked
+// "quiet", it stops with a phrasing only a judge recognizes; asked
+// "stubborn", it stalls until tools are off. Non-streamed requests are the
+// stall judge's: it says CONTINUE to QUIETED, else ANSWER.
 // Otherwise it answers "Hi".
 const DROP = "drop";
 // Answers "Hi", then never finishes.
@@ -20,8 +24,15 @@ const TOOLS = "use-tools";
 const TOOL_ROUNDS = 12;
 const STALL = "stall";
 const ANNOUNCED = "Let me check the caller:";
+const DRIFT = "drift";
+const DRIFTED = `${"The parser ignores the flag. ".repeat(40)}Found the handler. Now let me read its caller.`;
+const QUIET = "quiet";
+const QUIETED = "The parser reads the flag, and the remaining question is who sets it before the call";
+const STUBBORN = "stubborn";
+const TOOLS_OFF = '"tool_choice":"none"';
 const NUDGED = "Automatic note";
 let requests = 0;
+let judged = 0;
 const OUTPUT_LIMIT = 32_000;
 let server: http.Server;
 let cfg: ModelConfig;
@@ -38,12 +49,36 @@ beforeAll(async () => {
       body += part;
     }
 
-    lastBody = JSON.parse(body);
+    const json = JSON.parse(body);
+    if (!json.stream) {
+      judged++;
+      const verdict = body.includes(QUIETED) ? "CONTINUE" : "ANSWER";
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({ id: "j", choices: [{ index: 0, message: { role: "assistant", content: verdict }, finish_reason: "stop" }] }));
+      return;
+    }
+
+    lastBody = json;
     requests++;
 
     res.writeHead(200, { "content-type": "text/event-stream" });
+    if (body.includes(STUBBORN) && !body.includes(TOOLS_OFF)) {
+      res.end(`${chunk({ role: "assistant", content: ANNOUNCED })}${chunk({}, "stop")}data: [DONE]\n\n`);
+      return;
+    }
+
+    if (body.includes(QUIET) && !body.includes(NUDGED)) {
+      res.end(`${chunk({ role: "assistant", content: QUIETED })}${chunk({}, "stop")}data: [DONE]\n\n`);
+      return;
+    }
+
     if (body.includes(STALL) && !body.includes(NUDGED)) {
       res.end(`${chunk({ role: "assistant", content: ANNOUNCED })}${chunk({}, "stop")}data: [DONE]\n\n`);
+      return;
+    }
+
+    if (body.includes(DRIFT) && !body.includes(NUDGED)) {
+      res.end(`${chunk({ role: "assistant", content: DRIFTED })}${chunk({}, "stop")}data: [DONE]\n\n`);
       return;
     }
 
@@ -135,14 +170,18 @@ describe("streamChat", () => {
     expect((answer?.metadata as ChatMetadata).stop).toBe(ChatStop.Done);
   });
 
-  it("nudges a model that announces a step without calling a tool", async () => {
+  it.each([
+    [STALL, ANNOUNCED],
+    [DRIFT, DRIFTED],
+    [QUIET, QUIETED],
+  ])("nudges a model that announces a step without calling a tool (%s)", async (question, announced) => {
     const ping = defineTool({ description: "ping", input: z.object({}), run: async () => "pong" });
     let saved: UIMessage[] = [];
     let spent = { input: 0, output: 0 };
     requests = 0;
     const response = await streamChat(cfg, {
       instructions: "",
-      messages: [userMessage("u", STALL)],
+      messages: [userMessage("u", question)],
       tools: { ping },
       onEnd: (all, usage) => {
         saved = all;
@@ -154,11 +193,31 @@ describe("streamChat", () => {
     const answer = saved.at(-1);
     const texts = answer?.parts.flatMap((p) => (p.type === "text" ? [p.text] : []));
     expect(requests).toBe(2);
-    expect(texts?.join("")).toContain(ANNOUNCED);
+    expect(texts?.join("")).toContain(announced);
     expect(texts?.join("")).toContain("Hi");
     expect(saved.filter((m) => m.role === "assistant")).toHaveLength(1);
     expect((answer?.metadata as ChatMetadata).stop).toBe(ChatStop.Done);
     expect(spent).toEqual({ input: 0, output: 0 });
+  });
+
+  it("forces an answer once nudges run out", async () => {
+    const ping = defineTool({ description: "ping", input: z.object({}), run: async () => "pong" });
+    let saved: UIMessage[] = [];
+    requests = 0;
+    const response = await streamChat(cfg, { instructions: "", messages: [userMessage("u", STUBBORN)], tools: { ping }, onEnd: (all) => (saved = all) });
+    await response.text();
+
+    const answer = saved.at(-1);
+    expect(answer?.parts.some((p) => p.type === "text" && p.text === "Hi")).toBe(true);
+    expect((answer?.metadata as ChatMetadata).stop).toBe(ChatStop.Done);
+  });
+
+  it("doesn't judge answers without tools", async () => {
+    judged = 0;
+    const response = await streamChat(cfg, { instructions: "", messages: [userMessage("u", "hello")], tools: {}, onEnd: () => {} });
+    await response.text();
+
+    expect(judged).toBe(0);
   });
 
   it("doesn't nudge without tools", async () => {

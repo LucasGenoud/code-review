@@ -73,14 +73,32 @@ const BUDGET_SPENT = "\n\nYour tool budget is used up: answer now from what you 
 // Models often end a step with no tool call and no answer, e.g. "Now let me
 // read the caller:" or nothing at all. The SDK takes that as the answer and
 // the chat stops mid-investigation; instead the turn goes on with a note,
-// at most MAX_NUDGES times.
+// at most MAX_NUDGES times, then once more with tools off, so every turn
+// ends with an answer.
 const MAX_NUDGES = 2;
+const FORCED = `(Automatic note, not from the developer.) Your last message announced more work instead of answering, and you can't call tools anymore. Write the final answer now from what you found, and name what you would check next.`;
 const NUDGE = `(Automatic note, not from the developer.) Your last message ended your turn without an answer: it was empty or announced a next step, but called no tool. If you need more code, call the tools now, batching everything you need. Otherwise write the final answer now from what you found.`;
-// A last paragraph announcing work instead of reporting it, in a short text.
-//   "Let me check how it's called." · "I'll look at the parser next." · "Next, the caller:"
-const ANNOUNCES = /^(let me(?! know)|let's|i'll|i will|i'm going to|i am going to|i need to|now,? (let me|i'll)|next,? (let me|i'll)|first,? (let me|i'll))\b/i;
+// A last sentence announcing work instead of reporting it, in a text
+// shorter than an answer; it may follow analysis of what was read.
+//   "Let me check how it's called." · "Found it. Now I need to read the parser." · "Next, the caller:"
+const ANNOUNCES = /^(let me(?! know)|let's|i'll|i will|i'm going to|i am going to|i need to|i should|(now|next|first|then),? (let me|i'll|i need to|i should))\b/i;
 const TRAILS_OFF = /(:|…|\.\.\.)$/;
-const MAX_ANNOUNCE_CHARS = 600;
+const MAX_ANNOUNCE_CHARS = 2000;
+const SENTENCE_END = /(?<=[.!?])\s+/;
+
+// Stops the pattern can't tell from an answer go to the model, e.g. "The
+// remaining question is who sets the flag" (stall) vs "The flag is set in
+// init()" (answer). It sees the end of the message only.
+const JUDGE_TAIL_CHARS = 1500;
+const STALL_VERDICT = "CONTINUE";
+const JUDGE_INSTRUCTIONS = `You check whether an AI assistant finished its turn. The assistant investigates a codebase with tools (reading files, searching code), then answers a developer. Its last message ended the turn without a tool call.
+
+Classify that message:
+- ANSWER: it delivers a result: findings, an explanation, a plan, code, a question for the developer, or a statement that it can't go further. An answer may end with suggestions or an offer to do more.
+- CONTINUE: it stops mid-work. It describes what it will read, check or do next, or poses an open question to itself, as if a tool result were coming, without delivering the result.
+  e.g. "Now let me look at the caller." · "I need to see how the cache is filled." · "Checking the migration next." · "The remaining question is who sets the flag."
+
+When unsure, answer ANSWER. Reply with one word: ANSWER or CONTINUE.`;
 
 function languageModel(cfg: ModelConfig): LanguageModel {
   const apiKey = cfg.apiKey ?? undefined;
@@ -302,16 +320,19 @@ async function* chatParts(cfg: ModelConfig, req: ChatRequest, budget: Budget, st
   const tools = toolSet(req.tools);
   let messages = start;
   let stepsDone = 0;
+  let forced = false;
 
   for (;;) {
     const offset = stepsDone;
+    const toolsOff = forced;
     const result = streamText({
       model: languageModel(cfg),
       instructions: req.instructions,
       messages,
       tools,
-      stopWhen: stepCountIs(budget.steps - offset),
-      prepareStep: ({ stepNumber, steps }) => finalStep(stepNumber + offset, steps, budget, req.instructions),
+      stopWhen: stepCountIs(Math.max(1, budget.steps - offset)),
+      prepareStep: ({ stepNumber, steps }) =>
+        toolsOff ? { toolChoice: "none", instructions: req.instructions + BUDGET_SPENT } : finalStep(stepNumber + offset, steps, budget, req.instructions),
       maxOutputTokens: cfg.maxOutputTokens ?? undefined,
       abortSignal: req.signal,
     });
@@ -341,20 +362,48 @@ async function* chatParts(cfg: ModelConfig, req: ChatRequest, budget: Budget, st
     spent.output += usage.output;
     stepsDone += steps.length;
 
+    // Tools off (forced, or the budget's last step) means the text is the
+    // answer, whatever it says.
     const last = steps.at(-1);
-    const retry = spent.nudges < MAX_NUDGES && stepsDone < budget.steps - 1 && Object.keys(tools).length > 0;
-    if (!retry || !last || !stoppedShort(finish.finishReason, last)) {
+    const canRetry = !forced && stepsDone < budget.steps && Object.keys(tools).length > 0;
+    if (!canRetry || !last || !(await stalled(cfg, finish.finishReason, last, spent, req.signal))) {
       yield { ...finish, totalUsage: { ...finish.totalUsage, inputTokens: spent.input, outputTokens: spent.output } };
       return;
     }
 
     spent.nudges++;
-    messages = [...messages, ...(await result.response).messages, { role: "user", content: NUDGE }];
+    forced = spent.nudges > MAX_NUDGES || stepsDone >= budget.steps - 1;
+    messages = [...messages, ...(await result.response).messages, { role: "user", content: forced ? FORCED : NUDGE }];
+  }
+}
+
+// True when a step ended the turn mid-work: the pattern first, then the
+// judge. Judge tokens go to `spent`; a failed judge counts as an answer.
+async function stalled(cfg: ModelConfig, reason: FinishReason, step: { text: string; toolCalls: unknown[] }, spent: Usage, signal?: AbortSignal): Promise<boolean> {
+  if (reason !== "stop" || step.toolCalls.length > 0) {
+    return false;
+  }
+
+  if (stoppedShort(reason, step)) {
+    return true;
+  }
+
+  try {
+    const verdict = await generatePlain(cfg, {
+      instructions: JUDGE_INSTRUCTIONS,
+      prompt: `<message>\n${step.text.trim().slice(-JUDGE_TAIL_CHARS)}\n</message>`,
+      signal,
+    });
+    spent.input += verdict.usage.input;
+    spent.output += verdict.usage.output;
+    return verdict.text.trim().toUpperCase().startsWith(STALL_VERDICT);
+  } catch {
+    return false;
   }
 }
 
 // True when a step ended the turn without a tool call or an answer: empty
-// text, or a short text whose last paragraph announces a next step.
+// text, or a short text whose last sentence announces a next step.
 function stoppedShort(reason: FinishReason, step: { text: string; toolCalls: unknown[] }): boolean {
   if (reason !== "stop" || step.toolCalls.length > 0) {
     return false;
@@ -365,8 +414,8 @@ function stoppedShort(reason: FinishReason, step: { text: string; toolCalls: unk
     return true;
   }
 
-  const lastParagraph = text.split(/\n\s*\n/).at(-1)?.trim() ?? "";
-  return text.length <= MAX_ANNOUNCE_CHARS && (ANNOUNCES.test(lastParagraph) || TRAILS_OFF.test(lastParagraph));
+  const lastSentence = text.split(SENTENCE_END).at(-1)?.trim() ?? "";
+  return text.length <= MAX_ANNOUNCE_CHARS && (ANNOUNCES.test(lastSentence) || TRAILS_OFF.test(lastSentence));
 }
 
 export type Budget = { steps: number; contextTokens: number };
