@@ -21,6 +21,7 @@ import {
   loadCodebaseThread,
   renameCodebaseThread,
   startCodebaseThread,
+  titleCodebaseThread,
   type ChatModelInfo,
   type NoteView,
   type ThreadSummary,
@@ -112,6 +113,8 @@ export function AssistantView({ project, model, initialThreads, initialThreadId,
   const asked = useRef(false);
   // Read by the chat's request body, which outlives renders.
   const threadIdRef = useRef(initialThreadId);
+  // Thread started here and still titled by its first question.
+  const untitledRef = useRef<number | null>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const base = `/projects/${project.id}/assistant`;
 
@@ -164,6 +167,7 @@ export function AssistantView({ project, model, initialThreads, initialThreadId,
 
     const thread = result.data;
     threadIdRef.current = thread.id;
+    untitledRef.current = thread.id;
     setActive((a) => ({ ...a, threadId: thread.id }));
     setThreads((all) => [thread, ...all]);
     window.history.replaceState(null, "", `${base}?thread=${thread.id}`);
@@ -194,6 +198,22 @@ export function AssistantView({ project, model, initialThreads, initialThreadId,
       const thread = all.find((t) => t.id === id);
       return thread ? [{ ...thread, updatedAt: new Date() }, ...all.filter((t) => t !== thread)] : all;
     });
+
+    if (id !== null && id === untitledRef.current) {
+      untitledRef.current = null;
+      void nameThread(id);
+    }
+  }
+
+  // Replaces the first-question title with one generated from the first
+  // exchange. On failure the first question stays the title.
+  async function nameThread(threadId: number) {
+    const result = await titleCodebaseThread(project.id, threadId);
+    if (result.error !== undefined) {
+      return;
+    }
+
+    setThreads((all) => all.map((t) => (t.id === threadId ? { ...t, title: result.data } : t)));
   }
 
   async function remove(threadId: number) {

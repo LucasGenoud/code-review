@@ -179,6 +179,12 @@ function plain(system, prompt) {
     return [verdict, "", ...ids.slice(0, 3).map((id) => `- Fix ${id} first.`)].join("\n");
   }
 
+  // Conversation title: the question's first words, quoted to exercise cleanup.
+  if (/name conversations/i.test(system)) {
+    const question = /## Developer\n(.*)/.exec(prompt)?.[1] ?? "conversation";
+    return `"Mock title: ${question.split(" ").slice(0, 4).join(" ")}."`;
+  }
+
   const files = [...prompt.matchAll(/^- (\S+) \((\w+)/gm)].map((m) => m[1]);
   return `Mock overview: the change touches ${files.length} file(s): ${files.slice(0, 5).join(", ")}.`;
 }

@@ -81,6 +81,11 @@ export async function renameCodebaseThread(projectId: number, threadId: number, 
   return result;
 }
 
+// Names a new conversation from its first exchange. Takes seconds.
+export async function titleCodebaseThread(projectId: number, threadId: number) {
+  return attempt(() => chat.autoTitleThread(projectId, threadId));
+}
+
 export async function deleteCodebaseThread(projectId: number, threadId: number) {
   const result = await attempt(() => chat.removeThread(projectId, threadId));
   refresh();

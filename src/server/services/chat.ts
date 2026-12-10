@@ -45,6 +45,19 @@ import type { RulesSnapshot } from "./rules";
 //   [q1, a1, q2, a2, …] ──compact──► [summary] ──► [summary, q3, a3, …]
 
 const MAX_TITLE_LENGTH = 80;
+// Generated titles: from this many characters of the first exchange.
+const TITLE_PROMPT_CHARS = 6_000;
+const TITLE_INSTRUCTIONS = `You name conversations between a developer and an assistant about a codebase, for a history list.
+Write one title of 3 to 7 words naming the topic, e.g. "API key storage", "Refactor review engine retries", "Request flow diagram".
+Rules:
+- Name the subject, not the act of asking: no "Question about", "Help with", "How to".
+- Use the identifiers, files or features the conversation is about.
+- Same language as the developer.
+- Sentence case, no quotes, no trailing period, no emoji, no Markdown.
+Reply with the title only.`;
+// Reasoning some models print before the answer.
+const THINK_BLOCK = /<think>[\s\S]*?<\/think>/g;
+const TITLE_DECORATION = /^[\s#*_`"'“”]+|[\s*_`"'“”.]+$/g;
 // Repository map in the system prompt: this share of the context window,
 // at most MAX_MAP_CHARS.
 const MAP_SHARE = 0.05;
@@ -150,6 +163,39 @@ export async function codebaseFile(projectId: number, file: string): Promise<str
   }
 
   return content;
+}
+
+// Titles a new conversation from its first exchange, e.g.
+// "where do we keep the api keys??" → "API key storage". A title the
+// developer set is kept. Returns the thread's title.
+export async function autoTitleThread(projectId: number, threadId: number): Promise<string> {
+  const thread = ownThread(projectId, threadId);
+  const project = projectById(projectId);
+  const messages = loadMessages({ threadId }) as UIMessage[];
+  const first = messages.find((m) => m.role === "user");
+  if (!project || !first || thread.title !== threadTitle(messageText(first))) {
+    return thread.title;
+  }
+
+  const { config } = resolveModel(project.modelId);
+  const { text } = await generatePlain(config, {
+    instructions: TITLE_INSTRUCTIONS,
+    prompt: transcript(messages).slice(0, TITLE_PROMPT_CHARS),
+  });
+  const title = threadTitle(text.replace(THINK_BLOCK, "").trim().replace(TITLE_DECORATION, ""));
+
+  // Renamed while the title was generated: keep the developer's.
+  const current = threadById(threadId)?.title ?? thread.title;
+  if (!title || current !== thread.title) {
+    return current;
+  }
+
+  renameThread(threadId, title);
+  return title;
+}
+
+function messageText(message: UIMessage): string {
+  return message.parts.flatMap((p) => (p.type === "text" ? [p.text] : [])).join("\n");
 }
 
 function threadTitle(text: string): string {
