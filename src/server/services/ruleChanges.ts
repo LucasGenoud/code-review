@@ -15,6 +15,7 @@ import { categoryById, insertRules, ruleById, rulesFor, updateRule } from "@/ser
 import { InputError } from "./errors";
 import { getProject } from "./projects";
 import { resolveModel } from "./providers";
+import type { ChangeSource } from "./knowledgeRules";
 import { instruction, PromptKey, ruleChangePrompt, ruleChangeSchema } from "./review/prompts";
 import { overrideRule, projectRules, type CategoryView } from "./rules";
 
@@ -24,6 +25,7 @@ import { overrideRule, projectRules, type CategoryView } from "./rules";
 
 export type ChangeView = {
   id: number;
+  projectId: number;
   kind: ChangeKind;
   ruleId: number | null;
   // Current rule name, description and severity, for the before/after view.
@@ -37,6 +39,9 @@ export type ChangeView = {
   severity: Severity | null;
   rationale: string;
   findingIds: number[];
+  // Knowledge base passages a generated rule comes from; [] when learned
+  // from dismissals.
+  sources: ChangeSource[];
   // Global rule: can be promoted to a global edit.
   globalRule: boolean;
 };
@@ -55,6 +60,7 @@ export function listChanges(projectId: number): ChangeView[] {
     const category = target?.category ?? categories.find((x) => x.id === c.categoryId);
     return {
       id: c.id,
+      projectId: c.projectId,
       kind: c.kind,
       ruleId: c.ruleId,
       ruleName: target?.rule.name ?? null,
@@ -67,6 +73,7 @@ export function listChanges(projectId: number): ChangeView[] {
       severity: c.severity,
       rationale: c.rationale,
       findingIds: JSON.parse(c.findingIds),
+      sources: JSON.parse(c.sources),
       globalRule: c.ruleId !== null && ruleById(c.ruleId)?.projectId === null,
     };
   });

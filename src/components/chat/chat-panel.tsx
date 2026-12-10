@@ -15,7 +15,7 @@ import { AttachmentList, MAX_FILES, readAttachment } from "./attachments";
 import { ChatMessage } from "./chat-message";
 
 // A conversation and its composer, without chrome. Used in the review
-// chat sheet and on the Ask the codebase page.
+// chat sheet and on the Assistant page.
 //
 //   ┌ messages (scrolls, sticks to the bottom while streaming) ┐
 //   │ stop notice: "hit the output limit" [Continue]            │
@@ -42,7 +42,8 @@ type Queued = { id: number; text: string; mode: ChatMode; files: FileUIPart[] };
 // Lets the parent prefill or send a message, e.g. from a finding's "Ask".
 export type ChatHandle = {
   prefill: (text: string) => void;
-  send: (text: string) => void;
+  // mode: default the composer's.
+  send: (text: string, mode?: ChatMode) => void;
 };
 
 // What a footer can read and do.
@@ -81,13 +82,15 @@ type Props = {
   onCite?: (id: number) => void;
   // Opens a file cited as path:line.
   onOpenFile?: (path: string, line: number) => void;
+  // Opens a knowledge base passage cited as [K12].
+  onOpenPassage?: (id: number) => void;
   // Offers "Save to memory" on answers: the answer and its question.
   onSaveAnswer?: (answer: string, question: string) => void;
 };
 
 export function ChatPanel(props: Props) {
   const { ref, id, api, starters, placeholder, initialMessages, beforeSend, onAnswered, footer, columnClassName } = props;
-  const { findingIds = NO_FINDINGS, onCite = () => {}, onOpenFile, onSaveAnswer } = props;
+  const { findingIds = NO_FINDINGS, onCite = () => {}, onOpenFile, onOpenPassage, onSaveAnswer } = props;
 
   // GET (reconnect) and DELETE (stop) go to the same endpoint, with the
   // body as query, e.g. /api/projects/1/chat?threadId=3.
@@ -193,7 +196,7 @@ export function ChatPanel(props: Props) {
 
   useImperativeHandle(ref, () => ({
     prefill: (text) => setDraft(text),
-    send: (text) => void send(text),
+    send: (text, as) => void send(text, as),
   }));
 
   // Stops the download and the generation on the server.
@@ -244,6 +247,7 @@ export function ChatPanel(props: Props) {
                     findingIds={findingIds}
                     onCite={onCite}
                     onOpenFile={onOpenFile}
+                    onOpenPassage={onOpenPassage}
                     onAsk={(text) => void send(text)}
                     onSave={onSaveAnswer && m.role === "assistant" ? (answer) => onSaveAnswer(answer, questionBefore(messages, m.id)) : undefined}
                     onFollowUp={!busy && m === messages.at(-1) ? (q) => void send(q) : undefined}

@@ -4,7 +4,7 @@ import { useState } from "react";
 import ReactMarkdown, { type Components } from "react-markdown";
 import rehypeHighlight from "rehype-highlight";
 import remarkGfm from "remark-gfm";
-import { Check, Copy } from "lucide-react";
+import { BookOpen, Check, Copy } from "lucide-react";
 import { toast } from "sonner";
 import { cn } from "cn";
 import { MermaidDiagram } from "./mermaid-diagram";
@@ -15,6 +15,7 @@ import { MermaidDiagram } from "./mermaid-diagram";
 //   #12              → onCite(12), when 12 is a finding of the review
 //   `src/app.ts:40`  → onOpenFile("src/app.ts", 40)
 //   src/app.ts:40    → same, outside code (needs a "/" to tell it from host:port)
+//   [K12]            → onOpenPassage(12): a knowledge base passage
 //   ```mermaid       → a rendered diagram (see MermaidDiagram)
 
 export type CiteProps = {
@@ -23,6 +24,8 @@ export type CiteProps = {
   onCite: (id: number) => void;
   // Opens a cited file at a line; absent = citations stay plain text.
   onOpenFile?: (path: string, line: number) => void;
+  // Opens a knowledge base passage cited as [K12]; absent = plain text.
+  onOpenPassage?: (id: number) => void;
   // Sends a chat message, e.g. "Fix diagram"; absent outside a chat.
   onAsk?: (text: string) => void;
 };
@@ -39,17 +42,20 @@ const CODE_FILE_REF = /^([\w./-]+\.\w{1,8}):(\d+)(?:-\d+)?$/;
 // Link targets for references, e.g. "#finding-12", "#file=src%2Fapp.ts&line=40".
 const FINDING_HREF = /^#finding-(\d+)$/;
 const FILE_HREF = /^#file=([^&]+)&line=(\d+)$/;
+// "[K12]", not already a link; its link target "#passage-12".
+const PASSAGE_REF = /\[K(\d+)\](?!\()/g;
+const PASSAGE_HREF = /^#passage-(\d+)$/;
 const LANGUAGE_CLASS = /^language-(.+)$/;
 const MERMAID = "mermaid";
 
 // Markdown's AST node, as react-markdown passes it to components.
 type HastNode = { type: string; value?: string; children?: HastNode[]; properties?: { className?: unknown } };
 
-export function Markdown({ text, findingIds, onCite, onOpenFile, onAsk }: { text: string } & CiteProps) {
+export function Markdown({ text, findingIds, onCite, onOpenFile, onOpenPassage, onAsk }: { text: string } & CiteProps) {
   const components: Components = {
     pre: ({ node }) => <CodeBlock node={node as HastNode} onOpenFile={onOpenFile} onAsk={onAsk} />,
     code: ({ children, node }) => <InlineCode text={hastText(node as HastNode)} onOpenFile={onOpenFile}>{children}</InlineCode>,
-    a: ({ href = "", children }) => <Link href={href} onCite={onCite} onOpenFile={onOpenFile}>{children}</Link>,
+    a: ({ href = "", children }) => <Link href={href} onCite={onCite} onOpenFile={onOpenFile} onOpenPassage={onOpenPassage}>{children}</Link>,
     table: ({ children }) => (
       <div className="overflow-x-auto">
         <table className="w-full border-collapse text-xs">{children}</table>
@@ -62,14 +68,14 @@ export function Markdown({ text, findingIds, onCite, onOpenFile, onAsk }: { text
   return (
     <div className="chat-markdown flex flex-col gap-2 [overflow-wrap:anywhere]">
       <ReactMarkdown remarkPlugins={[remarkGfm]} rehypePlugins={[[rehypeHighlight, { detect: false }]]} components={components}>
-        {linkRefs(text, findingIds, Boolean(onOpenFile))}
+        {linkRefs(text, findingIds, Boolean(onOpenFile), Boolean(onOpenPassage))}
       </ReactMarkdown>
     </div>
   );
 }
 
 // Turns references outside code into links the `a` component handles.
-function linkRefs(text: string, findingIds: Set<number>, files: boolean): string {
+function linkRefs(text: string, findingIds: Set<number>, files: boolean, passages: boolean): string {
   return text
     .split(CODE)
     .map((segment) => {
@@ -77,9 +83,10 @@ function linkRefs(text: string, findingIds: Set<number>, files: boolean): string
         return segment;
       }
 
-      const cited = segment.replace(FINDING_REF, (match, lead: string, id: string) =>
+      const findings = segment.replace(FINDING_REF, (match, lead: string, id: string) =>
         findingIds.has(Number(id)) ? `${lead}[#${id}](#finding-${id})` : match,
       );
+      const cited = passages ? findings.replace(PASSAGE_REF, (_, id: string) => `[K${id}](#passage-${id})`) : findings;
       if (!files) {
         return cited;
       }
@@ -91,12 +98,17 @@ function linkRefs(text: string, findingIds: Set<number>, files: boolean): string
     .join("");
 }
 
-type LinkProps = { href: string; children: React.ReactNode } & Pick<CiteProps, "onCite" | "onOpenFile">;
+type LinkProps = { href: string; children: React.ReactNode } & Pick<CiteProps, "onCite" | "onOpenFile" | "onOpenPassage">;
 
-function Link({ href, children, onCite, onOpenFile }: LinkProps) {
+function Link({ href, children, onCite, onOpenFile, onOpenPassage }: LinkProps) {
   const finding = FINDING_HREF.exec(href);
   if (finding) {
     return <RefButton onClick={() => onCite(Number(finding[1]))}>{children}</RefButton>;
+  }
+
+  const passage = PASSAGE_HREF.exec(href);
+  if (passage && onOpenPassage) {
+    return <PassageChip onClick={() => onOpenPassage(Number(passage[1]))}>{children}</PassageChip>;
   }
 
   const file = FILE_HREF.exec(href);
@@ -118,6 +130,21 @@ function RefButton({ onClick, children }: { onClick: () => void; children: React
       onClick={onClick}
       className="rounded font-mono text-[0.9em] text-blue-700 underline-offset-2 outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring/50 dark:text-blue-400"
     >
+      {children}
+    </button>
+  );
+}
+
+// A knowledge base citation, set apart from code references.
+function PassageChip({ onClick, children }: { onClick: () => void; children: React.ReactNode }) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      title="Open the knowledge base passage"
+      className="inline-flex items-center gap-0.5 rounded border border-violet-500/30 bg-violet-500/10 px-1 font-mono text-[0.8em] text-violet-700 outline-none hover:bg-violet-500/20 focus-visible:ring-2 focus-visible:ring-ring/50 dark:text-violet-300"
+    >
+      <BookOpen className="size-3" aria-hidden />
       {children}
     </button>
   );

@@ -9,8 +9,8 @@ import type { SandboxLanguage } from "@/lib/sandbox";
 // path:line for every claim.
 //
 //   base (role, method, answer style) + mode task + diagram rules +
-//   context (project, review findings) + project memory + repository map
-//   + sandbox note
+//   context (project, review findings) + project memory + knowledge base
+//   + repository map + sandbox note
 
 // Tool rounds per answer. The last round can't call tools: the model must
 // answer with what it found (see streamChat's step budget).
@@ -19,6 +19,7 @@ export const MODE_STEPS: Record<ChatMode, number> = {
   [ChatMode.Debug]: 20,
   [ChatMode.Hunt]: 20,
   [ChatMode.Plan]: 14,
+  [ChatMode.Implement]: 20,
 };
 
 const BASE = (project: string, steps: number) => `You are a senior engineer pairing with a developer on the project "${project}". You read the code through read-only tools; you can't modify files.
@@ -93,7 +94,33 @@ Answer with:
 **Order**: steps that each leave the code working.
 **Risks**: what could break, which tests to add.
 **Open questions**: decisions for the developer.`,
+
+  [ChatMode.Implement]: `## Task: implement a change
+Write the change the developer describes, ready to apply, following the knowledge base and this codebase's own patterns. You can't edit files: you write the code, the developer applies it.
+1. Requirements: when a knowledge base is listed below, search it for the feature (its nouns, actions, limits, error cases) and read the passages that define behavior, naming, errors and security.
+2. Patterns: find where the change hooks in and the closest existing feature to imitate: its layers, naming, error handling and tests. Read the signatures you will call; never guess them.
+3. Write the code.
+Answer with:
+**Requirements**: numbered, each with its source: [K<id>], or "request" for what the developer asked.
+**Changes**: per file, its path, then a \`\`\`diff block (unified diff with real context lines) for an existing file, or the whole file for a new one. Complete code that compiles against what you read: no "..." or "rest unchanged" placeholders inside the changed parts.
+**Requirement check**: each requirement → the path:line that satisfies it, or "not covered" and why.
+**Tests**: the tests to add, as code, in the project's test style.
+**Open questions**: ambiguities, and Spec vs code conflicts the developer must settle.
+When no document covers the change, say so in one line and follow the code's patterns.`,
 };
+
+// The documents tell intended behavior, the code current behavior; the
+// model must keep the two apart and surface conflicts, not resolve them.
+const KNOWLEDGE = (documents: string) => `## Knowledge base
+The project's own documents: specs, decisions (ADRs), conventions, policies, API contracts. They state what the code should do; the code states what it does.
+- Before planning or implementing, and whenever a question touches requirements, business rules, limits, naming, errors, security or an API contract: call search_knowledge with the feature's terms (rephrase once if nothing matches), then read_knowledge around the passages that decide the answer. Batch these with your first code reads.
+- The "Likely relevant knowledge" attached to a question is a head start, not the whole picture.
+- Cite each requirement you rely on as [K<id>], e.g. "Refunds over 500 EUR need a second approver [K12]". Only cite ids you were shown; never invent one.
+- When a passage and the code disagree, say so under **Spec vs code**: the passage [K<id>], the code path:line, and what differs. Don't silently pick one.
+- When the documents are silent on a point, say so instead of presenting a guess as a requirement.
+
+Documents (#id title (format, passages): main sections):
+${documents}`;
 
 const SANDBOX = (languages: SandboxLanguage[]) => `## Sandbox
 run_code executes code in an isolated sandbox (${languages.join(", ")}): no network, a temporary working directory, the project's working tree read-only at $REPO (Python can import project modules; Node resolves $REPO/node_modules). Use it to confirm or refute a suspected behavior with a minimal, deterministic reproduction, then report what the output shows.`;
@@ -105,6 +132,8 @@ type ChatPrompt = {
   context: string;
   // Notes the developer saved (see notes.ts); "" without.
   memory: string;
+  // Knowledge base documents (see knowledge.ts); "" without.
+  knowledge: string;
   repoMap: string;
   languages: SandboxLanguage[];
   // False when the model can't call tools: answer from the prompt.
@@ -128,6 +157,10 @@ export function chatInstructions(p: ChatPrompt): string {
 Notes the developer saved from earlier answers, newest first. Use them as a head start, not as truth: the code may have changed since. Check the code before relying on a note, cite the code rather than the note, and say so when they disagree.
 
 ${p.memory}`);
+  }
+
+  if (p.knowledge && p.tools) {
+    parts.push(KNOWLEDGE(p.knowledge));
   }
 
   if (p.tools) {

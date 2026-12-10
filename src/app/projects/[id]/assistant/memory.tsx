@@ -14,7 +14,7 @@ import { ConfirmButton } from "@/components/projects/confirm-button";
 import { timeAgo } from "@/components/projects/review-status";
 import { deleteProjectNote, editProjectNote, saveProjectNote, type NoteView } from "@/app/actions";
 
-// Project memory on the Ask page: the notes list in the sidebar, and one
+// Project memory on the Assistant page: the notes list in the sidebar, and one
 // dialog to save an answer, read a note, edit or delete it. Later chats
 // get the notes in their instructions.
 //

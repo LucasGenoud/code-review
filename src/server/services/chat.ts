@@ -25,6 +25,7 @@ import { InputError } from "./errors";
 import { resolveModel, type ResolvedModel } from "./providers";
 import { readRepoFile, repoMap, repoTools, semanticTools, ToolScope, type RepoView } from "./repoTools";
 import { exploreTools } from "./explore";
+import { knowledgeContext, knowledgeSeed, knowledgeTools } from "./knowledge";
 import { memoryContext, noteTools } from "./notes";
 import { relevantCode } from "./retrieval";
 import { semanticSearch } from "./semanticIndex";
@@ -53,6 +54,14 @@ const MAX_MEMORY_CHARS = 12_000;
 // MAX_SEED_CHARS.
 const SEED_SHARE = 0.04;
 const MAX_SEED_CHARS = 10_000;
+// Knowledge base: the document list in the system prompt, and passages
+// attached to the question, each this share, at most these characters.
+const KNOWLEDGE_LIST_SHARE = 0.02;
+const MAX_KNOWLEDGE_LIST_CHARS = 6_000;
+const KNOWLEDGE_SEED_SHARE = 0.03;
+const MAX_KNOWLEDGE_SEED_CHARS = 8_000;
+const KNOWLEDGE_HEADING = `## Likely relevant knowledge
+Knowledge base passages matching the question; they may be off-topic. Cite the ones you use as [K<id>]. Not shown to the developer.`;
 // Semantic search chunks fused into the seed.
 const SEED_SEMANTIC_HITS = 12;
 const SEED_HEADING = `## Likely relevant code
@@ -343,10 +352,13 @@ async function turnSetup(view: RepoView, model: ResolvedModel, mode: ChatMode, c
   const contextWindow = model.model.contextWindow;
   const mapChars = Math.min(MAX_MAP_CHARS, Math.floor(contextWindow * MAP_SHARE * CHARS_PER_TOKEN));
   const seedChars = Math.min(MAX_SEED_CHARS, Math.floor(contextWindow * SEED_SHARE * CHARS_PER_TOKEN));
-  const [languages, map, seed] = await Promise.all([
+  const knowledgeChars = Math.min(MAX_KNOWLEDGE_SEED_CHARS, Math.floor(contextWindow * KNOWLEDGE_SEED_SHARE * CHARS_PER_TOKEN));
+  const question = latestQuestion(messages);
+  const [languages, map, seed, passages] = await Promise.all([
     toolCalling ? usableLanguages() : [],
     toolCalling ? repoMap(view, mapChars) : "",
-    seedFor(view, latestQuestion(messages), seedChars),
+    seedFor(view, question, seedChars),
+    question ? knowledgeSeed(view.project.id, question, knowledgeChars) : "",
   ]);
 
   // Tokens of explorer sub-agents, counted into the answer's.
@@ -357,6 +369,7 @@ async function turnSetup(view: RepoView, model: ResolvedModel, mode: ChatMode, c
     project: view.project,
     context,
     memory: memory.text,
+    knowledge: knowledgeContext(view.project.id, Math.min(MAX_KNOWLEDGE_LIST_CHARS, Math.floor(contextWindow * KNOWLEDGE_LIST_SHARE * CHARS_PER_TOKEN))),
     repoMap: map,
     languages,
     tools: toolCalling,
@@ -364,8 +377,8 @@ async function turnSetup(view: RepoView, model: ResolvedModel, mode: ChatMode, c
 
   return {
     instructions,
-    history: withSeed(trimToolOutputs(messages), seed),
-    tools: toolCalling ? { ...repoTools(view, ToolScope.Chat), ...semanticTools(view), ...exploreTools(view, model, toolUsage), ...(memory.omitted ? noteTools(view.project.id) : {}), ...sandboxTools(view.project, languages) } : {},
+    history: withSeed(trimToolOutputs(messages), [seed && `${SEED_HEADING}\n${seed}`, passages && `${KNOWLEDGE_HEADING}\n${passages}`]),
+    tools: toolCalling ? { ...repoTools(view, ToolScope.Chat), ...semanticTools(view), ...knowledgeTools(view.project.id), ...exploreTools(view, model, toolUsage), ...(memory.omitted ? noteTools(view.project.id) : {}), ...sandboxTools(view.project, languages) } : {},
     toolUsage,
     budget: { steps: MODE_STEPS[mode], contextTokens: Math.floor(model.model.contextWindow * CONTEXT_SHARE) },
   };
@@ -390,17 +403,19 @@ function latestQuestion(messages: UIMessage[]): string {
   return text.startsWith(SUMMARY_PREFIX) ? "" : text;
 }
 
-// The retrieved code rides on the latest question, not the system prompt:
-// the prompt stays identical across turns (provider prompt caching), and
-// older questions drop their seed. Stored messages never carry it.
-function withSeed(history: UIMessage[], seed: string): UIMessage[] {
+// Retrieved code and knowledge ride on the latest question, not the system
+// prompt: the prompt stays identical across turns (provider prompt
+// caching), and older questions drop their seed. Stored messages never
+// carry it. `sections`: headed texts; "" ones are skipped.
+function withSeed(history: UIMessage[], sections: string[]): UIMessage[] {
   const at = history.findLastIndex((m) => m.role === "user");
-  if (!seed || at < 0) {
+  const kept = sections.filter(Boolean);
+  if (kept.length === 0 || at < 0) {
     return history;
   }
 
   const question = history[at];
-  const seeded = { ...question, parts: [...question.parts, { type: "text" as const, text: `${SEED_HEADING}\n${seed}` }] };
+  const seeded = { ...question, parts: [...question.parts, ...kept.map((text) => ({ type: "text" as const, text }))] };
   return history.with(at, seeded);
 }
 

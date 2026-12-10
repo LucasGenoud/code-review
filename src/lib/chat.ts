@@ -40,6 +40,8 @@ export enum ChatMode {
   Hunt = "hunt",
   // How to implement a change: files, steps, risks.
   Plan = "plan",
+  // Write a change from the knowledge base's requirements and the code's patterns.
+  Implement = "implement",
 }
 
 export const CHAT_MODES: Record<ChatMode, { label: string; hint: string; placeholder: string }> = {
@@ -62,6 +64,11 @@ export const CHAT_MODES: Record<ChatMode, { label: string; hint: string; placeho
     label: "Plan",
     hint: "Plan a change: files to touch, steps, risks",
     placeholder: "Describe the change, e.g. Add CSV export to reports",
+  },
+  [ChatMode.Implement]: {
+    label: "Implement",
+    hint: "Write the code for a change, checked against the knowledge base",
+    placeholder: "Describe what to build, e.g. Partial refunds per the payments spec",
   },
 };
 

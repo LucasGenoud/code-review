@@ -136,6 +136,8 @@ const PROMPT_INFO: { key: PromptKey; label: string; help: string }[] = [
   { key: PromptKey.Describe, label: "Project description", help: "Drafts a project's description from its README, manifests and file tree." },
   { key: PromptKey.RuleChanges, label: "Rule changes", help: "Turns dismissed findings into proposed rule edits." },
   { key: PromptKey.Conclusion, label: "Review summary", help: "One call when a review finishes: recaps its open findings." },
+  { key: PromptKey.KnowledgeRules, label: "Rules from knowledge", help: "Reads knowledge base documents and extracts rules a reviewer can check on a diff." },
+  { key: PromptKey.KnowledgeMerge, label: "Knowledge rules merge", help: "Merges the extracted rules, drops those existing rules cover, then proposes the rest." },
 ];
 
 export type PromptView = { key: PromptKey; label: string; help: string; text: string; defaultText: string };

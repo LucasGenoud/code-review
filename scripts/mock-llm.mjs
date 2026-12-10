@@ -140,6 +140,33 @@ function ruleChanges(prompt) {
   };
 }
 
+// Rules from the knowledge base: one rule per passage stating an
+// obligation ("must", "never", "need"…); the merge keeps every candidate.
+const OBLIGATION = /\b(must|never|always|need|needs|required?|forbidden|only)\b/i;
+
+function knowledgeRules(prompt) {
+  const passages = [...prompt.matchAll(/^\[K(\d+)\] (.*)\n([\s\S]*?)(?=\n\[K\d+\] |$)/gm)];
+  const rules = passages
+    .filter((m) => OBLIGATION.test(m[3]))
+    .map((m) => {
+      const sentence = m[3].split(/(?<=[.!?])\s/).find((t) => OBLIGATION.test(t)).trim();
+      return { name: `Follow: ${sentence.split(" ").slice(0, 6).join(" ")}`, description: `${sentence} Flag changed code that breaks it (mock rule).`, severity: "major", category: null, passages: [Number(m[1])] };
+    });
+  return { rules };
+}
+
+function knowledgeMerge(prompt) {
+  const rules = [...prompt.matchAll(/^C\d+ \((\w+), [^)]*\) (.*?): (.*) \[(.*)\]$/gm)].map((m) => ({
+    name: m[2],
+    description: m[3],
+    severity: m[1],
+    category: null,
+    passages: m[4].split(", ").map((k) => Number(k.slice(1))),
+    rationale: "The knowledge base states this requirement (mock rationale).",
+  }));
+  return { rules };
+}
+
 function plain(system, prompt) {
   if (/project description/i.test(system)) {
     const name = /## Project name\n(.*)/.exec(prompt)?.[1] ?? "project";
@@ -163,6 +190,14 @@ function completion(body) {
 
   if (wantsJson && /"changes"/.test(JSON.stringify(body.response_format ?? "")) || /maintain the rules/.test(system)) {
     return JSON.stringify(ruleChanges(prompt));
+  }
+
+  if (/turn a team's documents into rules/.test(system)) {
+    return JSON.stringify(knowledgeRules(prompt));
+  }
+
+  if (/finalize review rules/.test(system)) {
+    return JSON.stringify(knowledgeMerge(prompt));
   }
 
   if (/lead a code review/i.test(system)) {
@@ -253,6 +288,11 @@ function chatAnswer(body) {
   const question = text(last?.content).slice(0, 120);
   if (DRAW.test(question)) {
     return BROKEN.test(question) ? BROKEN_DIAGRAM : DIAGRAM_ANSWER;
+  }
+
+  const passage = /\[K(\d+)\] ([^\n]*)/.exec(text(last?.content));
+  if (passage) {
+    return `Mock answer. The knowledge base covers this in ${passage[2]} [K${passage[1]}]; the code is in src/server/services/chat.ts:206.\n\nFollow-ups: Does the code follow [K${passage[1]}]? | What else does the spec require?`;
   }
 
   return `Mock answer. You asked: "${question}". A real model would read the code with the tools, e.g. src/server/services/chat.ts:206 and src/server/drivers/llm.ts:250.\n\nFollow-ups: How is the answer streamed? | Where are threads saved?`;

@@ -450,6 +450,61 @@ export function ruleChangePrompt(rules: string, dismissed: string, chat: string)
   );
 }
 
+// --- rules from the knowledge base ------------------------------------------
+
+// Two calls: extract per window of a document, then merge all candidates
+// against the current rules. Rules must be checkable on a diff: the
+// reviewer sees changed code, not the running system.
+const KNOWLEDGE_RULES_INSTRUCTIONS = `You turn a team's documents into rules for an LLM code reviewer. The reviewer sees one diff at a time and reports a finding when changed code breaks a rule, so every rule must be checkable by reading changed code.
+
+Extract each rule the passages state or clearly imply:
+- Coding conventions: naming, structure, layering, error handling, logging, testing.
+- Business rules the code must enforce: limits, validations, permissions, state transitions, rounding, units.
+- Security and privacy: secrets, personal data, authentication, input handling.
+- API and data contracts: field names, status codes, formats, versioning, migrations.
+
+Skip goals, roadmaps, team process (meetings, tickets, releases), facts about people, anything invisible in code, and statements too vague to check ("keep code clean").
+
+Each rule:
+- name: imperative, at most 8 words, specific. "Require second approver above 500 EUR refunds", not "Refund rules".
+- description: what the reviewer checks in a diff and what counts as a violation, 1 to 3 sentences, with the document's exact values (limits, names, codes) and any exception it gives.
+- severity: critical (security, data loss, money), major (wrong behavior, broken contract), minor (convention), info (preference).
+- category: the existing category that fits best, by name, or null.
+- passages: ids of the passages that state the rule (12 for [K12]). Only ids shown in the passages; at least one.
+
+One rule per requirement: don't split one requirement into near-identical rules, and don't repeat a rule from "Current rules". An empty list is a valid answer.
+
+Example. Passage: "[K12] Payments spec › Refunds: Refunds above 500 EUR need a second approver."
+Rule: {"name": "Require second approver above 500 EUR refunds", "description": "Code that issues a refund must check for a second approver when the amount exceeds 500 EUR. Flag refund paths that skip the check or use another threshold.", "severity": "critical", "category": "Business logic", "passages": [12]}`;
+
+const KNOWLEDGE_MERGE_INSTRUCTIONS = `You finalize review rules extracted from a team's documents, before the team accepts or rejects each one.
+- Merge candidates that state the same requirement: keep the most precise wording and the union of their passages.
+- Drop candidates an existing rule already covers, even when worded differently.
+- Drop candidates a reviewer can't check by reading a diff, and vague ones.
+- Keep exact values (limits, names, codes) and exceptions.
+- category: an existing category name, or null when none fits.
+- rationale: one sentence on what the rule protects, naming the document, e.g. "The payments spec requires a second approver for large refunds."
+Return the kept rules only, most severe first. An empty list is a valid answer.`;
+
+const knowledgeRule = {
+  name: z.string(),
+  description: z.string(),
+  severity: z.enum(Severity),
+  category: z.string().nullable(),
+  passages: z.array(z.number().int()),
+};
+
+export const knowledgeRulesSchema = z.object({ rules: z.array(z.object(knowledgeRule)) });
+export const knowledgeMergeSchema = z.object({ rules: z.array(z.object({ ...knowledgeRule, rationale: z.string() })) });
+
+export function knowledgeRulesPrompt(rules: string, categories: string, document: string, passages: string) {
+  return section("Current rules", rules || "(none)") + section("Categories", categories) + section(`Passages of "${document}"`, passages);
+}
+
+export function knowledgeMergePrompt(rules: string, categories: string, candidates: string) {
+  return section("Current rules", rules || "(none)") + section("Categories", categories) + section("Candidates", candidates);
+}
+
 // --- editable instructions -------------------------------------------------
 
 // Setting keys of the instructions users can rewrite in Settings → Prompts.
@@ -465,6 +520,8 @@ export enum PromptKey {
   Describe = "prompt_describe",
   RuleChanges = "prompt_rule_changes",
   Conclusion = "prompt_conclusion",
+  KnowledgeRules = "prompt_knowledge_rules",
+  KnowledgeMerge = "prompt_knowledge_merge",
 }
 
 export const PROMPT_DEFAULTS: Record<PromptKey, string> = {
@@ -479,6 +536,8 @@ export const PROMPT_DEFAULTS: Record<PromptKey, string> = {
   [PromptKey.Describe]: DESCRIBE_INSTRUCTIONS,
   [PromptKey.RuleChanges]: RULE_CHANGE_INSTRUCTIONS,
   [PromptKey.Conclusion]: CONCLUSION_INSTRUCTIONS,
+  [PromptKey.KnowledgeRules]: KNOWLEDGE_RULES_INSTRUCTIONS,
+  [PromptKey.KnowledgeMerge]: KNOWLEDGE_MERGE_INSTRUCTIONS,
 };
 
 // The user's version when saved, else the default. Empty = default.

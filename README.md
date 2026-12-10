@@ -9,6 +9,8 @@ Rule-based LLM code review for local git repos. Point it at a repo, pick what to
 - **Built-in packs**: Bugs (always its own pass, findings need a concrete failure scenario) and language packs (Python, JavaScript, TypeScript, Java, Rust, HTML, CSS). Packs apply only to matching files, so multi-language repos get the right rules per file.
 - **Large reviews**: one overview call, then one call per file chunk and rule pass, sized to the model's context window. Long rule lists are split into per-category passes.
 - **Report**: findings inline in the diff, filters, apply fix, dismiss with reason, refresh after local edits, re-review only changed files, retry failed parts, Markdown export, exact prompt preview, token and cost totals.
+- **Assistant**: ask, debug, plan or implement in a project's codebase; it reads the working tree and the knowledge base, cites code as path:line and documents as [K12].
+- **Knowledge base**: per project, add specs, ADRs, guides and policies (Markdown, text, HTML, PDF, Word, CSV, JSON, YAML, code) by upload, paste or repository import. Hybrid search: words, plus meaning with an embedding model. Generates review rules you accept or reject, each citing its source passage. See [docs/assistant-knowledge-base.md](docs/assistant-knowledge-base.md).
 - **Chat** about a review; the model can read files, grep and see git history.
 - **Learning**: turn dismissed findings into proposed rule changes you accept or reject.
 - **Code sandbox** (off by default, Settings): the chat agent can run Python, JavaScript, TypeScript and Java to check a behavior, e.g. reproduce a suspected bug.

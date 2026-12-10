@@ -1,6 +1,6 @@
 "use client";
 
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import type { UIMessage } from "ai";
 import { Download, History, Layers, Loader2, MessageSquare, Pencil, Plus } from "lucide-react";
@@ -10,10 +10,11 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Sheet, SheetContent, SheetHeader, SheetTitle } from "@/components/ui/sheet";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
-import { ChatPanel, type ChatState } from "@/components/chat/chat-panel";
+import { ChatPanel, type ChatHandle, type ChatState } from "@/components/chat/chat-panel";
 import { ConfirmButton } from "@/components/projects/confirm-button";
 import { formatCost } from "@/components/projects/review-status";
-import type { ChatMetadata, TokenUsage } from "@/lib/chat";
+import type { ChatMetadata, ChatMode, TokenUsage } from "@/lib/chat";
+import type { DocumentView } from "@/lib/knowledge";
 import {
   compactCodebaseThread,
   deleteCodebaseThread,
@@ -25,13 +26,16 @@ import {
   type ThreadSummary,
 } from "@/app/actions";
 import { FileSheet, type FileRef } from "./file-sheet";
+import { KnowledgeList } from "./knowledge-list";
 import { MemoryList, NoteDialog, noteTitle, type NoteTarget } from "./memory";
+import { PassageSheet } from "./passage-sheet";
 
-// Ask the codebase, full page:
+// The Assistant, full page: questions, plans and implementations from the
+// working tree and the knowledge base.
 //
 //   ┌ history ─────────┬ title · model ───────────────────────────┐
 //   │ [+ New chat]     │                                           │
-//   │ Chats | Memory   │                                           │
+//   │ Chats|Memory|Docs│                                           │
 //   │ Today            │   conversation (centered column)          │
 //   │  How are errors… │                                           │
 //   │ Previous 7 days  │   [ composer                          ]   │
@@ -40,6 +44,7 @@ import { MemoryList, NoteDialog, noteTitle, type NoteTarget } from "./memory";
 //
 // A new conversation gets its thread on the first question; the URL then
 // becomes ?thread=<id> (replaceState: no server round trip, no remount).
+// ?q=<question>&mode=<mode> (from the project page) asks it right away.
 
 const STARTERS = [
   "Give me a tour of this codebase",
@@ -47,6 +52,8 @@ const STARTERS = [
   "Which parts look fragile or untested?",
   "How are errors handled?",
 ];
+// With documents, one starter shows what the knowledge base is for.
+const KNOWLEDGE_STARTER = "Where does the code disagree with the knowledge base?";
 
 const THOUSAND = 1_000;
 const MILLION = 1_000_000;
@@ -61,10 +68,12 @@ const DAY_MS = 86_400_000;
 const WEEK_DAYS = 7;
 const MIN_COMPACT_MESSAGES = 2;
 
-// What the sidebar lists: conversations, or project memory notes.
+// What the sidebar lists: conversations, project memory notes, or the
+// knowledge base.
 enum SidebarTab {
   Chats = "chats",
   Memory = "memory",
+  Knowledge = "knowledge",
 }
 
 // The conversation on screen. `key` remounts the chat when switching.
@@ -77,11 +86,14 @@ type Props = {
   initialThreadId: number | null;
   initialMessages: UIMessage[];
   initialNotes: NoteView[];
+  documents: DocumentView[];
+  // Asked on load, then dropped from the URL.
+  initialQuestion: { text: string; mode: ChatMode } | null;
 };
 
 let newChats = 0;
 
-export function AskView({ project, model, initialThreads, initialThreadId, initialMessages, initialNotes }: Props) {
+export function AssistantView({ project, model, initialThreads, initialThreadId, initialMessages, initialNotes, documents, initialQuestion }: Props) {
   const [threads, setThreads] = useState(initialThreads);
   const [notes, setNotes] = useState(initialNotes);
   const [noteTarget, setNoteTarget] = useState<NoteTarget | null>(null);
@@ -94,10 +106,24 @@ export function AskView({ project, model, initialThreads, initialThreadId, initi
   const [opening, setOpening] = useState<number | null>(null);
   const [historyOpen, setHistoryOpen] = useState(false);
   const [viewing, setViewing] = useState<FileRef | null>(null);
+  const [passage, setPassage] = useState<number | null>(null);
+  const chatRef = useRef<ChatHandle>(null);
+  // Strict mode runs effects twice: the question goes out once.
+  const asked = useRef(false);
   // Read by the chat's request body, which outlives renders.
   const threadIdRef = useRef(initialThreadId);
   const inputRef = useRef<HTMLTextAreaElement>(null);
-  const base = `/projects/${project.id}/ask`;
+  const base = `/projects/${project.id}/assistant`;
+
+  useEffect(() => {
+    if (!initialQuestion || asked.current) {
+      return;
+    }
+
+    asked.current = true;
+    window.history.replaceState(null, "", base);
+    chatRef.current?.send(initialQuestion.text, initialQuestion.mode);
+  }, [initialQuestion, base]);
 
   function show(threadId: number | null, messages: UIMessage[]) {
     threadIdRef.current = threadId;
@@ -201,10 +227,11 @@ export function AskView({ project, model, initialThreads, initialThreadId, initi
   const title = threads.find((t) => t.id === active.threadId)?.title ?? "New conversation";
   const history = (
     <>
-      <div role="tablist" aria-label="Sidebar" className="mb-2 grid grid-cols-2 gap-1 rounded-lg bg-muted p-0.5 text-xs">
+      <div role="tablist" aria-label="Sidebar" className="mb-2 grid grid-cols-3 gap-1 rounded-lg bg-muted p-0.5 text-xs">
         {[
           { value: SidebarTab.Chats, label: "Chats" },
           { value: SidebarTab.Memory, label: `Memory${notes.length > 0 ? ` (${notes.length})` : ""}` },
+          { value: SidebarTab.Knowledge, label: `Docs${documents.length > 0 ? ` (${documents.length})` : ""}` },
         ].map((t) => (
           <button
             key={t.value}
@@ -221,7 +248,7 @@ export function AskView({ project, model, initialThreads, initialThreadId, initi
           </button>
         ))}
       </div>
-      {tab === SidebarTab.Chats ? (
+      {tab === SidebarTab.Chats && (
         <ThreadList
           threads={threads}
           activeId={active.threadId}
@@ -230,9 +257,9 @@ export function AskView({ project, model, initialThreads, initialThreadId, initi
           onRename={(id, t) => void rename(id, t)}
           onDelete={remove}
         />
-      ) : (
-        <MemoryList notes={notes} onOpen={(note) => setNoteTarget({ note })} />
       )}
+      {tab === SidebarTab.Memory && <MemoryList notes={notes} onOpen={(note) => setNoteTarget({ note })} />}
+      {tab === SidebarTab.Knowledge && <KnowledgeList projectId={project.id} documents={documents} />}
     </>
   );
 
@@ -259,7 +286,7 @@ export function AskView({ project, model, initialThreads, initialThreadId, initi
           <div className="min-w-0 flex-1">
             <h1 className="truncate text-sm font-semibold">{title}</h1>
             <p className="truncate text-xs text-muted-foreground">
-              Ask the codebase · {model.label} · reads the working tree, never changes files
+              Assistant · {model.label} · reads the working tree{documents.length > 0 && " and knowledge base"}, never changes files
             </p>
           </div>
           {active.threadId !== null && (
@@ -281,18 +308,20 @@ export function AskView({ project, model, initialThreads, initialThreadId, initi
         </header>
 
         <ChatPanel
+          ref={chatRef}
           key={active.key}
-          id={`ask-${active.key}`}
+          id={`assistant-${active.key}`}
           api={`/api/projects/${project.id}/chat`}
           body={() => ({ threadId: threadIdRef.current })}
           inputRef={inputRef}
-          starters={STARTERS}
+          starters={documents.length > 0 ? [KNOWLEDGE_STARTER, ...STARTERS.slice(0, -1)] : STARTERS}
           placeholder="Ask about the code, e.g. Where are API keys stored?"
           initialMessages={active.messages}
           resume={active.threadId !== null}
           beforeSend={beforeSend}
           onAnswered={onAnswered}
           onOpenFile={(path, line) => setViewing({ path, line })}
+          onOpenPassage={setPassage}
           onSaveAnswer={(answer, question) => setNoteTarget({ draft: { title: noteTitle(question), body: answer } })}
           columnClassName="mx-auto w-full max-w-3xl"
           footer={(chat) => <TokenMeter chat={chat} model={model} projectId={project.id} threadId={active.threadId} />}
@@ -300,6 +329,7 @@ export function AskView({ project, model, initialThreads, initialThreadId, initi
       </section>
 
       <FileSheet projectId={project.id} file={viewing} onClose={() => setViewing(null)} />
+      <PassageSheet projectId={project.id} passageId={passage} onClose={() => setPassage(null)} />
 
       <NoteDialog
         projectId={project.id}

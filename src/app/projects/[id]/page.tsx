@@ -1,7 +1,7 @@
 import { Suspense, ViewTransition } from "react";
 import Link from "next/link";
 import { notFound } from "next/navigation";
-import { AlertCircle, ChevronRight, History, ListChecks, MessageSquare } from "lucide-react";
+import { AlertCircle, BookOpen, ChevronRight, History, ListChecks, Sparkles } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -14,6 +14,8 @@ import { getProject, listReviews, projectLanguages, projectRefs, semanticStatus,
 import { removeReview } from "@/app/reviews/actions";
 import { listRuleSets, projectRules } from "@/app/rules/actions";
 import { getSettings, listModelOptions } from "@/app/settings/actions";
+import { listDocuments } from "@/app/knowledge/actions";
+import { AssistantLauncher } from "./assistant-launcher";
 import { DescriptionPanel } from "./description-panel";
 import { LanguagesPanel } from "./languages-panel";
 import { SemanticPanel } from "./semantic-panel";
@@ -21,8 +23,9 @@ import { NewReviewForm } from "./new-review-form";
 import { SettingsPanel } from "./settings-panel";
 
 // Project home:
-//   ┌ header: name, path, Ask the codebase, Rules ─────────┐
-//   │ New review (primary)          │ Description          │
+//   ┌ header: name, path, Assistant, Knowledge, Rules ─────┐
+//   │ Assistant (ask box)           │ Description          │
+//   │ New review                    │                      │
 //   │ Review history                │ Languages, Settings, │
 //   │                               │ Semantic search      │
 //   └───────────────────────────────┴──────────────────────┘
@@ -71,11 +74,15 @@ async function ProjectView({ params }: { params: Promise<{ id: string }> }) {
         </div>
         <div className="flex gap-2">
           {!noModel && (
-            <Button variant="outline" render={<Link href={`/projects/${id}/ask`} />} nativeButton={false}>
-              <MessageSquare />
-              Ask the codebase
+            <Button render={<Link href={`/projects/${id}/assistant`} />} nativeButton={false}>
+              <Sparkles />
+              Assistant
             </Button>
           )}
+          <Button variant="outline" render={<Link href={`/projects/${id}/knowledge`} />} nativeButton={false}>
+            <BookOpen />
+            Knowledge
+          </Button>
           <Button variant="outline" render={<Link href={`/projects/${id}/rules`} />} nativeButton={false}>
             <ListChecks />
             Rules
@@ -87,6 +94,12 @@ async function ProjectView({ params }: { params: Promise<{ id: string }> }) {
 
       <div className="grid gap-6 lg:grid-cols-[minmax(0,1fr)_20rem]">
         <div className="flex min-w-0 flex-col gap-6">
+          {!noModel && (
+            <Suspense fallback={<Skeleton className="h-36 w-full" />}>
+              <Launcher projectId={id} />
+            </Suspense>
+          )}
+
           <Card>
             <CardHeader><CardTitle><h2>New review</h2></CardTitle></CardHeader>
             <CardContent>
@@ -117,6 +130,10 @@ async function ProjectView({ params }: { params: Promise<{ id: string }> }) {
       </div>
     </div>
   );
+}
+
+async function Launcher({ projectId }: { projectId: number }) {
+  return <AssistantLauncher projectId={projectId} documents={(await listDocuments(projectId)).length} />;
 }
 
 async function Semantic({ projectId }: { projectId: number }) {

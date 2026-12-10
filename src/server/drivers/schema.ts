@@ -13,6 +13,7 @@ import {
   Severity,
   UnitStatus,
 } from "@/lib/domain";
+import { DocFormat, DocSource } from "@/lib/knowledge";
 
 // Data model:
 //
@@ -26,6 +27,7 @@ import {
 //   rule_changes: LLM-proposed rule edits, accepted or rejected by the user
 //   projects ─< code_chunks (semantic search vectors, per embedding model)
 //   projects ─< project_notes (answers the developer saved to the chat's memory)
+//   projects ─< kb_documents ─< kb_chunks (knowledge base passages and vectors)
 
 function values<T extends Record<string, string>>(e: T): [string, ...string[]] {
   return Object.values(e) as [string, ...string[]];
@@ -307,6 +309,8 @@ export const ruleChanges = sqliteTable("rule_changes", {
   rationale: text("rationale").notNull(),
   // JSON number[]: dismissed findings that motivated the change.
   findingIds: text("finding_ids").notNull(),
+  // JSON ChangeSource[]: knowledge base passages that state the rule.
+  sources: text("sources").notNull().default("[]"),
   status: text("status", { enum: values(ChangeStatus) }).notNull().$type<ChangeStatus>(),
   createdAt: createdAt(),
 });
@@ -354,6 +358,46 @@ export const projectNotes = sqliteTable("project_notes", {
     .$defaultFn(() => new Date()),
 });
 
+// A knowledge base document, parsed to Markdown.
+export const kbDocuments = sqliteTable("kb_documents", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  projectId: integer("project_id")
+    .notNull()
+    .references(() => projects.id, { onDelete: "cascade" }),
+  title: text("title").notNull(),
+  format: text("format", { enum: values(DocFormat) }).notNull().$type<DocFormat>(),
+  source: text("source", { enum: values(DocSource) }).notNull().$type<DocSource>(),
+  sourcePath: text("source_path"),
+  bytes: integer("bytes").notNull(),
+  // Of the original bytes: re-importing an unchanged file is a no-op.
+  hash: text("hash").notNull(),
+  text: text("text").notNull(),
+  createdAt: createdAt(),
+  updatedAt: integer("updated_at", { mode: "timestamp" })
+    .notNull()
+    .$defaultFn(() => new Date()),
+});
+
+// A passage of a document. model and vector stay null until embedded.
+export const kbChunks = sqliteTable(
+  "kb_chunks",
+  {
+    id: integer("id").primaryKey({ autoIncrement: true }),
+    documentId: integer("document_id")
+      .notNull()
+      .references(() => kbDocuments.id, { onDelete: "cascade" }),
+    projectId: integer("project_id")
+      .notNull()
+      .references(() => projects.id, { onDelete: "cascade" }),
+    position: integer("position").notNull(),
+    heading: text("heading").notNull(),
+    text: text("text").notNull(),
+    model: text("model"),
+    vector: blob("vector", { mode: "buffer" }),
+  },
+  (t) => [index("kb_chunks_project").on(t.projectId), index("kb_chunks_document").on(t.documentId)],
+);
+
 export type Provider = typeof providers.$inferSelect;
 export type Model = typeof models.$inferSelect;
 export type Project = typeof projects.$inferSelect;
@@ -369,3 +413,5 @@ export type RuleChange = typeof ruleChanges.$inferSelect;
 export type RuleSet = typeof ruleSets.$inferSelect;
 export type ChatThreadRow = typeof chatThreads.$inferSelect;
 export type ProjectNote = typeof projectNotes.$inferSelect;
+export type KbDocument = typeof kbDocuments.$inferSelect;
+export type KbChunk = typeof kbChunks.$inferSelect;

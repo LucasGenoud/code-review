@@ -1,12 +1,13 @@
 "use client";
 
 import { useOptimistic, useTransition } from "react";
-import { ArrowRight, Check, Globe, Loader2, Sparkles, X } from "lucide-react";
+import { ArrowRight, BookOpen, Check, Globe, Loader2, Sparkles, X } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { CategoryBadge } from "@/components/category-badge";
 import { SeverityBadge } from "@/components/severity-badge";
 import { ChangeKind, ChangeScope, ruleKey } from "@/lib/domain";
+import { passageLabel } from "@/lib/knowledge";
 import { acceptChange, generateChanges, rejectChange, type ChangeView } from "@/app/rules/actions";
 
 const KIND_LABELS: Record<ChangeKind, string> = {
@@ -16,8 +17,9 @@ const KIND_LABELS: Record<ChangeKind, string> = {
   [ChangeKind.Severity]: "Change severity",
 };
 
-// Rule changes the model proposed from dismissed findings. Handled
-// changes disappear right away; a failed action brings them back.
+// Rule changes the model proposed from dismissed findings or from the
+// knowledge base. Handled changes disappear right away; a failed action
+// brings them back.
 export function ChangeList({ changes }: { changes: ChangeView[] }) {
   const [visible, hide] = useOptimistic(changes, (list, id: number) => list.filter((c) => c.id !== id));
 
@@ -32,7 +34,7 @@ export function ChangeList({ changes }: { changes: ChangeView[] }) {
           <Sparkles className="size-4 text-violet-500" />
           Suggested rule changes ({visible.length})
         </h2>
-        <p className="text-xs text-muted-foreground">Learned from findings you dismissed. Accept to apply to this project.</p>
+        <p className="text-xs text-muted-foreground">Learned from findings you dismissed and from the knowledge base. Accept to apply to this project.</p>
       </header>
 
       <ul className="flex flex-col gap-2">
@@ -69,12 +71,16 @@ function ChangeRow({ change: c, hide }: { change: ChangeView; hide: (id: number)
         <span className="font-medium">{KIND_LABELS[c.kind]}</span>
         {c.categoryName && c.categoryColor && <CategoryBadge name={c.categoryName} color={c.categoryColor} />}
         {c.ruleId !== null && <span className="font-mono text-muted-foreground">{ruleKey(c.ruleId)}</span>}
-        <span className="ml-auto text-muted-foreground">
-          from {findings} dismissed {findings === 1 ? "finding" : "findings"}
-        </span>
+        {c.sources.length === 0 && (
+          <span className="ml-auto text-muted-foreground">
+            from {findings} dismissed {findings === 1 ? "finding" : "findings"}
+          </span>
+        )}
       </div>
 
       <ChangeDiff change={c} />
+
+      {c.sources.length > 0 && <Sources change={c} />}
 
       <p className="text-xs text-muted-foreground">{c.rationale}</p>
 
@@ -100,6 +106,26 @@ function ChangeRow({ change: c, hide }: { change: ChangeView; hide: (id: number)
         </Button>
       </div>
     </li>
+  );
+}
+
+// The knowledge base passages a generated rule comes from.
+function Sources({ change: c }: { change: ChangeView }) {
+  return (
+    <ul className="flex flex-wrap items-center gap-1.5 text-[11px]" aria-label="Sources">
+      {c.sources.map((s) => (
+        <li key={s.passage}>
+          <a
+            href={`/projects/${c.projectId}/knowledge?doc=${s.documentId}`}
+            className="inline-flex max-w-72 items-center gap-1 rounded border border-violet-500/30 bg-violet-500/10 px-1.5 py-0.5 text-violet-700 hover:bg-violet-500/20 dark:text-violet-300"
+          >
+            <BookOpen className="size-3 shrink-0" aria-hidden />
+            <span className="font-mono">K{s.passage}</span>
+            <span className="truncate">{passageLabel(s.title, s.heading)}</span>
+          </a>
+        </li>
+      ))}
+    </ul>
   );
 }
 
