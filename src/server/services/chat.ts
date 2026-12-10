@@ -3,6 +3,7 @@ import { getToolName, isToolUIPart, type UIMessage } from "ai";
 import { z } from "zod";
 import { ChatMode, splitFollowUps, SUMMARY_PREFIX, type ChatMetadata, type TokenUsage } from "@/lib/chat";
 import { FindingStatus, ruleKey } from "@/lib/domain";
+import { DocRole } from "@/lib/knowledge";
 import type { SandboxLanguage } from "@/lib/sandbox";
 import {
   deleteThread,
@@ -62,6 +63,15 @@ const KNOWLEDGE_SEED_SHARE = 0.03;
 const MAX_KNOWLEDGE_SEED_CHARS = 8_000;
 const KNOWLEDGE_HEADING = `## Likely relevant knowledge
 Knowledge base passages matching the question; they may be off-topic. Cite the ones you use as [K<id>]. Not shown to the developer.`;
+const GUIDES_HEADING = `## Coding guides for this change
+Passages of the project's coding guides matching the request; the change must follow them. Read the rest of a guide when it applies. Not shown to the developer.`;
+// Passages attached per question: in Docs mode, the knowledge base is the
+// subject and gets more room; Plan and Implement split theirs between the
+// coding guides and the other documents.
+const SEED_PASSAGES = 4;
+const DOCS_PASSAGES = 8;
+const DOCS_SEED_FACTOR = 2;
+const WRITES_CODE = new Set([ChatMode.Plan, ChatMode.Implement]);
 // Semantic search chunks fused into the seed.
 const SEED_SEMANTIC_HITS = 12;
 const SEED_HEADING = `## Likely relevant code
@@ -354,22 +364,25 @@ async function turnSetup(view: RepoView, model: ResolvedModel, mode: ChatMode, c
   const seedChars = Math.min(MAX_SEED_CHARS, Math.floor(contextWindow * SEED_SHARE * CHARS_PER_TOKEN));
   const knowledgeChars = Math.min(MAX_KNOWLEDGE_SEED_CHARS, Math.floor(contextWindow * KNOWLEDGE_SEED_SHARE * CHARS_PER_TOKEN));
   const question = latestQuestion(messages);
+  // Docs mode is about the documents: retrieved code would be noise.
   const [languages, map, seed, passages] = await Promise.all([
     toolCalling ? usableLanguages() : [],
     toolCalling ? repoMap(view, mapChars) : "",
-    seedFor(view, question, seedChars),
-    question ? knowledgeSeed(view.project.id, question, knowledgeChars) : "",
+    mode === ChatMode.Docs ? "" : seedFor(view, question, seedChars),
+    question ? knowledgeSeeds(view.project.id, mode, question, knowledgeChars) : [],
   ]);
 
   // Tokens of explorer sub-agents, counted into the answer's.
   const toolUsage = { input: 0, output: 0 };
   const memory = memoryContext(view.project.id, Math.min(MAX_MEMORY_CHARS, Math.floor(contextWindow * MEMORY_SHARE * CHARS_PER_TOKEN)));
+  const knowledgeListChars = Math.min(MAX_KNOWLEDGE_LIST_CHARS, Math.floor(contextWindow * KNOWLEDGE_LIST_SHARE * CHARS_PER_TOKEN));
   const instructions = chatInstructions({
     mode,
     project: view.project,
     context,
     memory: memory.text,
-    knowledge: knowledgeContext(view.project.id, Math.min(MAX_KNOWLEDGE_LIST_CHARS, Math.floor(contextWindow * KNOWLEDGE_LIST_SHARE * CHARS_PER_TOKEN))),
+    knowledge: knowledgeContext(view.project.id, knowledgeListChars),
+    guides: WRITES_CODE.has(mode) ? knowledgeContext(view.project.id, knowledgeListChars, DocRole.Guide) : "",
     repoMap: map,
     languages,
     tools: toolCalling,
@@ -377,7 +390,7 @@ async function turnSetup(view: RepoView, model: ResolvedModel, mode: ChatMode, c
 
   return {
     instructions,
-    history: withSeed(trimToolOutputs(messages), [seed && `${SEED_HEADING}\n${seed}`, passages && `${KNOWLEDGE_HEADING}\n${passages}`]),
+    history: withSeed(trimToolOutputs(messages), [seed && `${SEED_HEADING}\n${seed}`, ...passages]),
     tools: toolCalling ? { ...repoTools(view, ToolScope.Chat), ...semanticTools(view), ...knowledgeTools(view.project.id), ...exploreTools(view, model, toolUsage), ...(memory.omitted ? noteTools(view.project.id) : {}), ...sandboxTools(view.project, languages) } : {},
     toolUsage,
     budget: { steps: MODE_STEPS[mode], contextTokens: Math.floor(model.model.contextWindow * CONTEXT_SHARE) },
@@ -394,6 +407,29 @@ async function seedFor(view: RepoView, question: string, budget: number): Promis
 
   const semantic = (await semanticSearch(view.project.id, question, SEED_SEMANTIC_HITS).catch(() => null)) ?? [];
   return relevantCode(view, question, budget, semantic).catch(() => "");
+}
+
+// Knowledge base passages for the question, as headed sections:
+//   Docs             more passages, any document
+//   Plan, Implement  coding guides, then the other documents
+//   other modes      a few passages, any document
+async function knowledgeSeeds(projectId: number, mode: ChatMode, question: string, budget: number): Promise<string[]> {
+  if (mode === ChatMode.Docs) {
+    const passages = await knowledgeSeed(projectId, question, budget * DOCS_SEED_FACTOR, DOCS_PASSAGES, null);
+    return [passages && `${KNOWLEDGE_HEADING}\n${passages}`];
+  }
+
+  if (!WRITES_CODE.has(mode)) {
+    const passages = await knowledgeSeed(projectId, question, budget, SEED_PASSAGES, null);
+    return [passages && `${KNOWLEDGE_HEADING}\n${passages}`];
+  }
+
+  const half = Math.floor(budget / 2);
+  const [guides, references] = await Promise.all([
+    knowledgeSeed(projectId, question, half, SEED_PASSAGES, DocRole.Guide),
+    knowledgeSeed(projectId, question, half, SEED_PASSAGES, DocRole.Reference),
+  ]);
+  return [guides && `${GUIDES_HEADING}\n${guides}`, references && `${KNOWLEDGE_HEADING}\n${references}`];
 }
 
 // Text of the last user message; "" for a compaction summary.

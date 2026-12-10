@@ -127,6 +127,13 @@
       "when": 1796906969791,
       "tag": "0017_knowledge_base",
       "breakpoints": true
+    },
+    {
+      "idx": 18,
+      "version": "6",
+      "when": 1796908102932,
+      "tag": "0018_document_role",
+      "breakpoints": true
     }
   ]
 }

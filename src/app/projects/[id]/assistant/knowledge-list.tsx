@@ -3,7 +3,8 @@
 import Link from "next/link";
 import { BookOpen, Settings2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { DOC_FORMAT_LABELS, type DocumentView } from "@/lib/knowledge";
+import { DOC_FORMAT_LABELS, DocRole, type DocumentView } from "@/lib/knowledge";
+import { GuideBadge } from "@/components/guide-badge";
 
 // The knowledge base in the Assistant's sidebar: what the Assistant can
 // consult, and a link to manage it.
@@ -37,7 +38,10 @@ export function KnowledgeList({ projectId, documents }: Props) {
               href={`/projects/${projectId}/knowledge?doc=${d.id}`}
               className="flex flex-col rounded-md px-2 py-1.5 outline-none hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring/50"
             >
-              <span className="truncate text-sm">{d.title}</span>
+              <span className="flex items-center gap-1.5">
+                <span className="truncate text-sm">{d.title}</span>
+                {d.role === DocRole.Guide && <GuideBadge />}
+              </span>
               <span className="text-[11px] text-muted-foreground">
                 {DOC_FORMAT_LABELS[d.format]} · {d.passages} passages
               </span>

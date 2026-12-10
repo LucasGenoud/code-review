@@ -42,6 +42,8 @@ export enum ChatMode {
   Plan = "plan",
   // Write a change from the knowledge base's requirements and the code's patterns.
   Implement = "implement",
+  // Classic RAG: answer from the knowledge base's documents.
+  Docs = "docs",
 }
 
 export const CHAT_MODES: Record<ChatMode, { label: string; hint: string; placeholder: string }> = {
@@ -69,6 +71,11 @@ export const CHAT_MODES: Record<ChatMode, { label: string; hint: string; placeho
     label: "Implement",
     hint: "Write the code for a change, checked against the knowledge base",
     placeholder: "Describe what to build, e.g. Partial refunds per the payments spec",
+  },
+  [ChatMode.Docs]: {
+    label: "Docs",
+    hint: "Ask the knowledge base: answers from the project's documents, cited",
+    placeholder: "Ask the documents, e.g. What does the spec say about refunds?",
   },
 };
 

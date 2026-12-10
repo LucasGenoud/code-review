@@ -12,11 +12,13 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Progress } from "@/components/ui/progress";
+import { Switch } from "@/components/ui/switch";
 import { Textarea } from "@/components/ui/textarea";
 import { Markdown } from "@/components/chat/markdown";
+import { GuideBadge } from "@/components/guide-badge";
 import { ConfirmButton } from "@/components/projects/confirm-button";
 import { timeAgo } from "@/components/projects/review-status";
-import { DOC_ACCEPT, DOC_FORMAT_LABELS, DocSource, KnowledgeJob, passageLabel, RulesJobPhase } from "@/lib/knowledge";
+import { DOC_ACCEPT, DOC_FORMAT_LABELS, DocRole, DocSource, KnowledgeJob, passageLabel, RulesJobPhase } from "@/lib/knowledge";
 import {
   addPastedDocument,
   documentDetail,
@@ -28,6 +30,7 @@ import {
   removeDocument,
   renameDocument,
   searchKnowledge,
+  setDocumentRole,
   type DocumentView,
   type KnowledgeStatus,
   type PassageView,
@@ -355,7 +358,10 @@ function DocumentList({ documents, selected, onSelect }: ListProps) {
             d.id === selected && "bg-muted",
           )}
         >
-          <span className="truncate text-sm font-medium">{d.title}</span>
+          <span className="flex items-center gap-1.5">
+            <span className="truncate text-sm font-medium">{d.title}</span>
+            {d.role === DocRole.Guide && <GuideBadge />}
+          </span>
           <span className="truncate text-[11px] text-muted-foreground">
             {DOC_FORMAT_LABELS[d.format]} · {d.passages} passages · {size(d.bytes)}
             {d.source === DocSource.Repo && ` · ${d.sourcePath}`}
@@ -397,6 +403,13 @@ function DocumentPreview({ projectId, document: d, onRemoved }: PreviewProps) {
     }
   }
 
+  async function changeRole(guide: boolean) {
+    const result = await setDocumentRole(projectId, d.id, guide ? DocRole.Guide : DocRole.Reference);
+    if (result.error !== undefined) {
+      toast.error(result.error);
+    }
+  }
+
   return (
     <section aria-label={d.title} className="flex min-w-0 flex-col gap-3 rounded-xl border bg-card p-4">
       <header className="flex items-start gap-2">
@@ -426,6 +439,10 @@ function DocumentPreview({ projectId, document: d, onRemoved }: PreviewProps) {
             {d.sourcePath && ` · ${d.sourcePath}`}
           </p>
         </div>
+        <Label className="shrink-0 gap-1.5 pt-1 text-xs font-normal" title="Plan and Implement follow coding guides when writing code">
+          <Switch size="sm" aria-label="Coding guide" checked={d.role === DocRole.Guide} onCheckedChange={(checked) => void changeRole(checked)} />
+          Coding guide
+        </Label>
         <Button variant="ghost" size="icon-sm" aria-label="Rename document" onClick={() => setEditing(true)}>
           <Pencil />
         </Button>

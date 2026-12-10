@@ -1,7 +1,7 @@
 import path from "node:path";
 import picomatch from "picomatch";
 import { z } from "zod";
-import { DocSource, KnowledgeJob, passageLabel, type DocumentView, type KnowledgeStatus, type PassageView } from "@/lib/knowledge";
+import { DocRole, DocSource, KnowledgeJob, passageLabel, type DocumentView, type KnowledgeStatus, type PassageView } from "@/lib/knowledge";
 import { contentHash } from "@/server/drivers/crypto";
 import { docFormat, parseDocument } from "@/server/drivers/documents";
 import { readBytes } from "@/server/drivers/fs";
@@ -17,6 +17,7 @@ import {
   passagesFor,
   passagesOf,
   renameDocument,
+  setDocumentRole,
   saveDocument,
   setVectors,
   unembedded,
@@ -82,9 +83,11 @@ const HIT_CHARS = 1_200;
 const READ_CHARS = 12_000;
 const NEIGHBORS = 1;
 const MAX_LISTED_HEADINGS = 6;
-const SEED_PASSAGES = 4;
+// A document named or titled like a coding guide starts as one, e.g.
+// AGENTS.md, CONTRIBUTING.md, docs/style-guide.md, "Coding standards".
+const GUIDE_NAME = /(^|\/)(agents|claude|contributing|conventions?|style|guidelines?|coding|standards?)[^/]*$|\b(style guide|coding (guide|standards?|conventions?)|conventions|guidelines)\b/i;
 
-type Indexed = { row: PassageRow; title: string; words: string[]; vector: Float32Array | null };
+type Indexed = { row: PassageRow; title: string; role: DocRole; words: string[]; vector: Float32Array | null };
 type Job = { job: KnowledgeJob; done: number; total: number; error: string | null };
 type Scored = { passage: Indexed; score: number; lexical: number; similarity: number };
 
@@ -120,7 +123,7 @@ export async function addUpload(projectId: number, fileName: string, bytes: Buff
     throw new InputError(`${fileName}: ${e.message}`);
   });
   const title = parsed.title ?? firstHeading(parsed.text) ?? path.parse(fileName).name;
-  return store(null, { projectId, title, format: parsed.format, source: DocSource.Upload, sourcePath: fileName, bytes: bytes.length, hash: hashOf(bytes), text: parsed.text });
+  return store(null, { projectId, title, role: roleOf(fileName, title), format: parsed.format, source: DocSource.Upload, sourcePath: fileName, bytes: bytes.length, hash: hashOf(bytes), text: parsed.text });
 }
 
 // Text pasted in the browser, read as Markdown.
@@ -129,7 +132,7 @@ export async function addPasted(projectId: number, input: { title: string; text:
   const { title, text } = pasteSchema.parse(input);
   const bytes = Buffer.from(text);
   const parsed = await parseDocument("pasted.md", bytes);
-  return store(null, { projectId, title, format: parsed.format, source: DocSource.Paste, sourcePath: null, bytes: bytes.length, hash: hashOf(bytes), text: parsed.text });
+  return store(null, { projectId, title, role: roleOf("", title), format: parsed.format, source: DocSource.Paste, sourcePath: null, bytes: bytes.length, hash: hashOf(bytes), text: parsed.text });
 }
 
 export type ImportSummary = { added: number; updated: number; unchanged: number; failed: string[] };
@@ -173,7 +176,8 @@ export async function importFromRepo(projectId: number, globs: string): Promise<
       const parsed = await parseDocument(file, bytes);
       const title = parsed.title ?? firstHeading(parsed.text) ?? file;
       const doc = { projectId, title, format: parsed.format, source: DocSource.Repo, sourcePath: file, bytes: bytes.length, hash: hashOf(bytes), text: parsed.text };
-      await store(before?.id ?? null, doc);
+      // An updated document keeps the role the developer gave it.
+      await store(before?.id ?? null, before ? doc : { ...doc, role: roleOf(file, title) });
       summary[before ? "updated" : "added"]++;
     } catch {
       summary.failed.push(file);
@@ -192,6 +196,13 @@ export function renameKnowledgeDoc(projectId: number, id: number, title: string)
 export function removeKnowledgeDoc(projectId: number, id: number): void {
   ownDocument(projectId, id);
   deleteDocument(id);
+  indexes.delete(projectId);
+}
+
+// Guide: applied whenever the Assistant plans or writes code.
+export function setKnowledgeRole(projectId: number, id: number, role: DocRole): void {
+  ownDocument(projectId, id);
+  setDocumentRole(id, z.enum(DocRole).parse(role));
   indexes.delete(projectId);
 }
 
@@ -350,9 +361,10 @@ export async function searchKnowledge(projectId: number, query: string, limit: n
   return (await ranked(projectId, query, limit)).map((s) => passageView(s.passage.row, s.passage.title, s.score));
 }
 
-async function ranked(projectId: number, query: string, limit: number): Promise<Scored[]> {
+// role: only passages of documents with this role; null = all.
+async function ranked(projectId: number, query: string, limit: number, role: DocRole | null = null): Promise<Scored[]> {
   const cfg = resolveEmbedding();
-  const passages = indexFor(projectId, cfg?.name ?? null);
+  const passages = indexFor(projectId, cfg?.name ?? null).filter((p) => role === null || p.role === role);
   if (passages.length === 0 || !query.trim()) {
     return [];
   }
@@ -411,15 +423,16 @@ function indexFor(projectId: number, model: string | null): Indexed[] {
     return cached.passages;
   }
 
-  const titles = new Map(documentsFor(projectId).map((d) => [d.id, d.title]));
+  const docs = new Map(documentsFor(projectId).map((d) => [d.id, d]));
   const passages = passagesFor(projectId).map((row) => {
-    const title = titles.get(row.documentId) ?? "";
+    const title = docs.get(row.documentId)?.title ?? "";
+    const role = docs.get(row.documentId)?.role ?? DocRole.Reference;
     const vector = row.model === model ? row.vector : null;
     if (vector) {
       normalize(vector);
     }
 
-    return { row, title, words: `${title} ${row.heading} ${row.text}`.toLowerCase().match(WORD) ?? [], vector };
+    return { row, title, role, words: `${title} ${row.heading} ${row.text}`.toLowerCase().match(WORD) ?? [], vector };
   });
   indexes.set(projectId, { model, passages });
   return passages;
@@ -496,15 +509,17 @@ async function embedAll(projectId: number, cfg: EmbeddingConfig, job: Job): Prom
 
 // The Knowledge base section of the Assistant's instructions: the
 // documents and their main sections, within `budget` characters.
-//   - #3 Payments spec (PDF, 42 passages): Refunds; Chargebacks; Limits
-export function knowledgeContext(projectId: number, budget: number): string {
-  const docs = listDocuments(projectId);
+//   - #3 Payments spec (pdf, 42 passages): Refunds; Chargebacks; Limits
+// role: only documents with this role, e.g. the coding guides; null = all.
+export function knowledgeContext(projectId: number, budget: number, role: DocRole | null = null): string {
+  const docs = listDocuments(projectId).filter((d) => role === null || d.role === role);
   const lines: string[] = [];
   let used = 0;
 
   for (const d of docs) {
     const sections = topSections(d.id);
-    const line = `- #${d.id} ${d.title} (${d.format}, ${d.passages} passages)${sections ? `: ${sections}` : ""}`;
+    const guide = d.role === DocRole.Guide ? ", coding guide" : "";
+    const line = `- #${d.id} ${d.title} (${d.format}, ${d.passages} passages${guide})${sections ? `: ${sections}` : ""}`;
     if (used + line.length > budget) {
       lines.push(`- … ${docs.length - lines.length} more documents (search_knowledge finds them)`);
       break;
@@ -517,9 +532,10 @@ export function knowledgeContext(projectId: number, budget: number): string {
   return lines.join("\n");
 }
 
-// Passages likely relevant to the question, attached to it; "" when none.
-export async function knowledgeSeed(projectId: number, question: string, budget: number): Promise<string> {
-  const hits = await ranked(projectId, question, SEED_PASSAGES).catch(() => []);
+// At most `limit` passages likely relevant to the question, attached to
+// it; "" when none. role: only documents with this role; null = all.
+export async function knowledgeSeed(projectId: number, question: string, budget: number, limit: number, role: DocRole | null): Promise<string> {
+  const hits = await ranked(projectId, question, limit, role).catch(() => []);
   const blocks: string[] = [];
   let used = 0;
 
@@ -619,7 +635,7 @@ function topSections(documentId: number): string {
 // --- helpers -----------------------------------------------------------------
 
 function view(d: KbDocument, passages: number, embedded: number): DocumentView {
-  return { id: d.id, title: d.title, format: d.format, source: d.source, sourcePath: d.sourcePath, bytes: d.bytes, passages, embedded, updatedAt: d.updatedAt };
+  return { id: d.id, title: d.title, format: d.format, source: d.source, role: d.role, sourcePath: d.sourcePath, bytes: d.bytes, passages, embedded, updatedAt: d.updatedAt };
 }
 
 function passageView(row: PassageRow, title: string, score: number): PassageView {
@@ -630,6 +646,10 @@ function passageView(row: PassageRow, title: string, score: number): PassageView
 function firstHeading(markdown: string): string | null {
   const line = markdown.split("\n").find((l) => TITLE.test(l));
   return line ? TITLE.exec(line)![1].slice(0, MAX_TITLE) : null;
+}
+
+function roleOf(fileName: string, title: string): DocRole {
+  return GUIDE_NAME.test(fileName) || GUIDE_NAME.test(title) ? DocRole.Guide : DocRole.Reference;
 }
 
 function hashOf(bytes: Buffer): string {

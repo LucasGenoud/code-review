@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { defineTool, generateAgentText, type ChatTool, type Usage } from "@/server/drivers/llm";
+import { hasKnowledge, knowledgeTools } from "./knowledge";
 import type { ResolvedModel } from "./providers";
 import { repoMap, repoTools, semanticTools, ToolScope, type RepoView } from "./repoTools";
 
@@ -20,7 +21,12 @@ const EXPLORER_CONTEXT_SHARE = 0.6;
 const MAP_CHARS = 4_000;
 const MAX_REPORT_CHARS = 6_000;
 
-const EXPLORER = (project: string, steps: number) => `You are an explorer working for a senior engineer who is answering a developer's question about the project "${project}". You investigate one assignment in the code and report back to the engineer; you never talk to the developer, and your report is all the engineer sees of your work. You read code through read-only tools; you can't modify anything.
+// With a knowledge base, explorers check the documents too: the specs
+// say what the code should do, the coding guides how it must be written.
+const KNOWLEDGE_METHOD = `- The project has a knowledge base (specs, coding guides). When the assignment touches required behavior or how code must be written, call search_knowledge in your first search step and compare the code to it. Cite passages as [K<id>] and report where the code departs from them.
+`;
+
+const EXPLORER = (project: string, steps: number, knowledge: boolean) => `You are an explorer working for a senior engineer who is answering a developer's question about the project "${project}". You investigate one assignment in the code and report back to the engineer; you never talk to the developer, and your report is all the engineer sees of your work. You read code through read-only tools; you can't modify anything.
 
 ## Method
 - Start from the repository map below. To find where a concept lives, call locate once with the identifiers and words the code would use, synonyms included; use semantic_search when it is available and the concept has no obvious name.
@@ -28,10 +34,10 @@ const EXPLORER = (project: string, steps: number) => `You are an explorer workin
 - Trace the real path through the code (entry point → calls → result) instead of inferring from names.
 - Stay inside your assignment. Something important outside it gets one line in the report, not an investigation.
 - You have about ${steps} tool rounds. Stop as soon as you can report with evidence.
-
+${knowledge ? KNOWLEDGE_METHOD : ""}
 ## Report
 - At most 300 words, in plain markdown. Lead with the direct answer to the assignment in one or two sentences.
-- Back every claim with path:line (e.g. src/pay.ts:42). Name the functions, classes and files the engineer should read.
+- Back every claim with path:line (e.g. src/pay.ts:42), and document claims with [K<id>]. Name the functions, classes and files the engineer should read.
 - End with what you could not settle, if anything. No preamble, no restating the assignment, no advice to the developer.`;
 
 // The explore tool: runs one explorer per call with the turn's model.
@@ -47,9 +53,9 @@ export function exploreTools(view: RepoView, model: ResolvedModel, spent: Usage)
       }),
       run: async ({ assignment, focus }, signal) => {
         const map = await repoMap(view, MAP_CHARS);
-        const tools = { ...repoTools(view, ToolScope.Chat), ...semanticTools(view) };
+        const tools = { ...repoTools(view, ToolScope.Chat), ...semanticTools(view), ...knowledgeTools(view.project.id) };
         const { text, usage } = await generateAgentText(model.config, {
-          instructions: `${EXPLORER(view.project.name, EXPLORER_STEPS)}\n\n## Repository map\n${map}`,
+          instructions: `${EXPLORER(view.project.name, EXPLORER_STEPS, hasKnowledge(view.project.id))}\n\n## Repository map\n${map}`,
           prompt: focus ? `${assignment}\n\nStart from: ${focus}` : assignment,
           tools,
           budget: { steps: EXPLORER_STEPS, contextTokens: Math.floor(model.model.contextWindow * EXPLORER_CONTEXT_SHARE) },

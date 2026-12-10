@@ -4,6 +4,7 @@ import { connection } from "next/server";
 import { refresh } from "next/cache";
 import * as knowledge from "@/server/services/knowledge";
 import * as knowledgeRules from "@/server/services/knowledgeRules";
+import type { DocRole } from "@/lib/knowledge";
 import { attempt } from "../result";
 
 // Passages the Knowledge page's search box shows.
@@ -40,6 +41,13 @@ export async function importRepoDocuments(projectId: number, globs: string) {
 
 export async function renameDocument(projectId: number, id: number, title: string) {
   const result = await attempt(() => knowledge.renameKnowledgeDoc(projectId, id, title));
+  refresh();
+  return result;
+}
+
+// Guide: Plan and Implement follow it when writing code.
+export async function setDocumentRole(projectId: number, id: number, role: DocRole) {
+  const result = await attempt(() => knowledge.setKnowledgeRole(projectId, id, role));
   refresh();
   return result;
 }

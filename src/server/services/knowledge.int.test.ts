@@ -6,7 +6,7 @@ import type { UIMessage } from "ai";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { ChatMode } from "@/lib/chat";
 import { ChangeKind, ChangeScope, ProviderKind } from "@/lib/domain";
-import { RulesJobPhase } from "@/lib/knowledge";
+import { DocRole, RulesJobPhase } from "@/lib/knowledge";
 
 // End to end with the mock LLM (scripts/mock-llm.mjs): documents in the
 // knowledge base reach the Assistant's answers, and become proposed review
@@ -95,6 +95,18 @@ describe("knowledge base", () => {
 
     expect(answerText).toContain(`[K${refunds.id}]`);
     expect(asked.parts).toHaveLength(1);
+
+    // A coding guide comes first in Implement mode's attached passages.
+    const guide = await kb.addPasted(project.id, { title: "Coding conventions", text: "# Coding conventions\n\nRefund approvals are checked in a guard function." });
+    const implement = chat.startThread(project.id, "Implement refunds");
+    await (await chat.projectChatResponse(project.id, implement.id, [question], ChatMode.Implement)).text();
+    await sleep(POLL_MS);
+    const guided = chat.loadThread(project.id, implement.id)[1].parts.flatMap((p) => (p.type === "text" ? [p.text] : [])).join("");
+    const rule = kb.documentDetail(project.id, guide.id).passages[0];
+
+    expect(guide.role).toBe(DocRole.Guide);
+    expect(guided).toContain(`[K${rule.id}]`);
+    kb.removeKnowledgeDoc(project.id, guide.id);
 
     // Rules: one per obligation, none for the vision statement.
     kbRules.startKnowledgeRules(project.id, null);

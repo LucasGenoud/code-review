@@ -21,6 +21,14 @@ export enum DocSource {
   Repo = "repo",
 }
 
+// What a document is for. Guides (style guides, conventions, AGENTS.md)
+// are applied whenever the Assistant plans or writes code; references
+// (specs, ADRs, policies) are consulted when a question touches them.
+export enum DocRole {
+  Reference = "reference",
+  Guide = "guide",
+}
+
 export enum KnowledgeJob {
   Idle = "idle",
   Embedding = "embedding",
@@ -47,6 +55,7 @@ export type DocumentView = {
   title: string;
   format: DocFormat;
   source: DocSource;
+  role: DocRole;
   // Repository path or uploaded file name; null when pasted.
   sourcePath: string | null;
   bytes: number;

@@ -13,7 +13,7 @@ import {
   Severity,
   UnitStatus,
 } from "@/lib/domain";
-import { DocFormat, DocSource } from "@/lib/knowledge";
+import { DocFormat, DocRole, DocSource } from "@/lib/knowledge";
 
 // Data model:
 //
@@ -367,6 +367,7 @@ export const kbDocuments = sqliteTable("kb_documents", {
   title: text("title").notNull(),
   format: text("format", { enum: values(DocFormat) }).notNull().$type<DocFormat>(),
   source: text("source", { enum: values(DocSource) }).notNull().$type<DocSource>(),
+  role: text("role", { enum: values(DocRole) }).notNull().default(DocRole.Reference).$type<DocRole>(),
   sourcePath: text("source_path"),
   bytes: integer("bytes").notNull(),
   // Of the original bytes: re-importing an unchanged file is a no-op.

@@ -18,7 +18,7 @@ import { CHAT_MODES, ChatMode } from "@/lib/chat";
 //   │ [Ask|Plan|Implement]                         Open Assistant → │
 //   └──────────────────────────────────────────────────────────────┘
 
-const MODES = [ChatMode.Ask, ChatMode.Plan, ChatMode.Implement];
+const MODES = [ChatMode.Ask, ChatMode.Docs, ChatMode.Plan, ChatMode.Implement];
 
 type Props = { projectId: number; documents: number };
 

@@ -1,4 +1,5 @@
 import { and, asc, count, desc, eq, inArray, isNull, ne, or, sql } from "drizzle-orm";
+import type { DocRole } from "@/lib/knowledge";
 import { getDb } from "./db";
 import { kbChunks, kbDocuments, type KbDocument } from "./schema";
 
@@ -52,6 +53,10 @@ export function saveDocument(id: number | null, doc: DocumentInput, passages: Pa
 
 export function renameDocument(id: number, title: string): void {
   getDb().update(kbDocuments).set({ title, updatedAt: new Date() }).where(eq(kbDocuments.id, id)).run();
+}
+
+export function setDocumentRole(id: number, role: DocRole): void {
+  getDb().update(kbDocuments).set({ role }).where(eq(kbDocuments.id, id)).run();
 }
 
 export function deleteDocument(id: number): void {

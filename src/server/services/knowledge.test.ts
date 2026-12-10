@@ -6,7 +6,7 @@ import os from "node:os";
 import path from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { ProviderKind } from "@/lib/domain";
-import { DocSource, KnowledgeJob } from "@/lib/knowledge";
+import { DocRole, DocSource, KnowledgeJob } from "@/lib/knowledge";
 import type * as Knowledge from "./knowledge";
 
 // The knowledge base on a temporary repository: parsing, passages, word
@@ -217,10 +217,31 @@ describe("assistant", () => {
   });
 
   it("attaches relevant passages to a question", async () => {
-    const seed = await kb.knowledgeSeed(projectId, "Which key type do new tables use?", 5_000);
+    const seed = await kb.knowledgeSeed(projectId, "Which key type do new tables use?", 5_000, 4, null);
 
     expect(seed).toMatch(/^\[K\d+\] ADR 1: identifiers\n/);
     expect(seed).toContain("UUIDv7");
+  });
+
+  it("marks coding guides by name and seeds them apart", async () => {
+    const style = kb.listDocuments(projectId).find((d) => d.title === "Style")!;
+    const adr = kb.listDocuments(projectId).find((d) => d.title === "ADR 1: identifiers")!;
+    const guides = await kb.knowledgeSeed(projectId, "How are errors returned for new tables?", 5_000, 4, DocRole.Guide);
+
+    expect(style.role).toBe(DocRole.Guide);
+    expect(adr.role).toBe(DocRole.Reference);
+    expect(guides).toContain("problem+json");
+    expect(guides).not.toContain("UUIDv7");
+    expect(kb.knowledgeContext(projectId, 10_000, DocRole.Guide)).toMatch(/^- #\d+ Style \(markdown, 1 passages?, coding guide\)/);
+  });
+
+  it("changes a document's role", () => {
+    const adr = kb.listDocuments(projectId).find((d) => d.title === "ADR 1: identifiers")!;
+    kb.setKnowledgeRole(projectId, adr.id, DocRole.Guide);
+
+    expect(kb.listDocuments(projectId).find((d) => d.id === adr.id)!.role).toBe(DocRole.Guide);
+    expect(() => kb.setKnowledgeRole(otherProjectId, adr.id, DocRole.Reference)).toThrow();
+    kb.setKnowledgeRole(projectId, adr.id, DocRole.Reference);
   });
 
   it("searches and reads through tools, citing passages as [K<id>]", async () => {

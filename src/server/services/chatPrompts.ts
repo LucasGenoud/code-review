@@ -20,6 +20,7 @@ export const MODE_STEPS: Record<ChatMode, number> = {
   [ChatMode.Hunt]: 20,
   [ChatMode.Plan]: 14,
   [ChatMode.Implement]: 20,
+  [ChatMode.Docs]: 8,
 };
 
 const BASE = (project: string, steps: number) => `You are a senior engineer pairing with a developer on the project "${project}". You read the code through read-only tools; you can't modify files.
@@ -95,6 +96,15 @@ Answer with:
 **Risks**: what could break, which tests to add.
 **Open questions**: decisions for the developer.`,
 
+  [ChatMode.Docs]: `## Task: answer from the knowledge base
+The developer is asking the project's documents, not mainly its code. This task replaces the code-first steps of the working method: answer like the team's documentation expert.
+1. Search: start from the "Likely relevant knowledge" attached to the question, then call search_knowledge with two or three phrasings in the same step: the question's key nouns, synonyms, the wording a document would use.
+2. Read: read_knowledge around the passages that decide the answer, so you answer from whole sections, not fragments. Open the whole document when the question is about one document.
+3. Answer from the documents: cite every statement as [K<id>], quote exact values, limits, names and steps, and combine passages when the answer spans documents.
+When documents disagree, show both with their ids and say which looks newer or more specific. When they don't cover the question, say so plainly and name what they cover nearby; never present general knowledge as the project's rule.
+Read code only when the question asks how the code does something or whether it follows a document; then cite path:line as usual.
+If no knowledge base is listed below, say the project has no documents yet and that they can be added on the Knowledge page.`,
+
   [ChatMode.Implement]: `## Task: implement a change
 Write the change the developer describes, ready to apply, following the knowledge base and this codebase's own patterns. You can't edit files: you write the code, the developer applies it.
 1. Requirements: when a knowledge base is listed below, search it for the feature (its nouns, actions, limits, error cases) and read the passages that define behavior, naming, errors and security.
@@ -122,6 +132,17 @@ The project's own documents: specs, decisions (ADRs), conventions, policies, API
 Documents (#id title (format, passages): main sections):
 ${documents}`;
 
+// Plan and Implement only: guides beat the model's habits and the
+// repository's older code.
+const GUIDES = (guides: string) => `## Coding guides
+These documents set how code is written in this project. What you plan or write must follow them, over your own habits and over older code in the repository that contradicts them.
+- Before writing code, read the guides that apply to the files you touch: read_knowledge with the document id, in the same step as your first code reads. The attached "Coding guides for this change" passages are a start, not the whole guide.
+- Apply them concretely: naming, structure, layering, error handling, comments, tests, commit messages.
+- After the code, add **Guides applied**: each guide rule the change follows, or departs from and why, with its [K<id>].
+
+Guides (#id title (format, passages): main sections):
+${guides}`;
+
 const SANDBOX = (languages: SandboxLanguage[]) => `## Sandbox
 run_code executes code in an isolated sandbox (${languages.join(", ")}): no network, a temporary working directory, the project's working tree read-only at $REPO (Python can import project modules; Node resolves $REPO/node_modules). Use it to confirm or refute a suspected behavior with a minimal, deterministic reproduction, then report what the output shows.`;
 
@@ -134,6 +155,8 @@ type ChatPrompt = {
   memory: string;
   // Knowledge base documents (see knowledge.ts); "" without.
   knowledge: string;
+  // Coding guides among them, for modes that write code; "" otherwise.
+  guides: string;
   repoMap: string;
   languages: SandboxLanguage[];
   // False when the model can't call tools: answer from the prompt.
@@ -161,6 +184,10 @@ ${p.memory}`);
 
   if (p.knowledge && p.tools) {
     parts.push(KNOWLEDGE(p.knowledge));
+  }
+
+  if (p.guides && p.tools) {
+    parts.push(GUIDES(p.guides));
   }
 
   if (p.tools) {

@@ -87,6 +87,17 @@ retrieval, "Generate review rules".
   points and an existing feature to imitate, then write the change as
   complete code per file, with a requirements checklist mapping each
   requirement to code, tests, and open questions.
+- **Docs** mode (classic RAG): the documents are the subject. Twice the
+  passages per question, no retrieved code; answers cite every statement,
+  flag conflicts between documents, and say when nothing covers the
+  question. Code is read only when asked.
+- **Coding guides**: a document's role is Reference or Guide. Files and
+  titles like AGENTS.md, CONTRIBUTING, style or conventions start as
+  guides; a switch on the Knowledge page changes it. Plan and Implement
+  get a "Coding guides" section, guide passages seeded apart from the
+  rest, and end with **Guides applied**.
+- Explorer sub-agents get the knowledge tools and check specs and guides
+  when their assignment touches them.
 - Answers show cited passages as chips; clicking opens the passage.
 
 ## Rules from the knowledge base
@@ -104,7 +115,7 @@ retrieval, "Generate review rules".
 ## Data
 
 ```
-kb_documents  id, project_id, title, format, source, source_path,
+kb_documents  id, project_id, title, format, source, role, source_path,
               bytes, hash, text (parsed Markdown), created_at, updated_at
 kb_chunks     id, document_id, project_id, position, heading, text,
               model, vector (Float32, null until embedded)
