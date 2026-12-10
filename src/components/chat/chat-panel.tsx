@@ -2,14 +2,16 @@
 
 import { useEffect, useEffectEvent, useImperativeHandle, useRef, useState } from "react";
 import { useChat } from "@ai-sdk/react";
-import { DefaultChatTransport, type UIMessage } from "ai";
-import { ArrowDown, ArrowUp, CornerDownRight, ListPlus, RotateCcw, Square, X } from "lucide-react";
+import { DefaultChatTransport, type FileUIPart, type UIMessage } from "ai";
+import { ArrowDown, ArrowUp, CornerDownRight, ListPlus, Paperclip, RotateCcw, Square, X } from "lucide-react";
+import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Kbd } from "@/components/ui/kbd";
 import { Textarea } from "@/components/ui/textarea";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { CHAT_MODES, ChatMode, ChatStop, type ChatMetadata } from "@/lib/chat";
+import { AttachmentList, MAX_FILES, readAttachment } from "./attachments";
 import { ChatMessage } from "./chat-message";
 
 // A conversation and its composer, without chrome. Used in the review
@@ -20,6 +22,8 @@ import { ChatMessage } from "./chat-message";
 //   │                    [↓ Latest] (when scrolled up)          │
 //   ├ queue: messages sent while answering, sent in order  [×] ─┤
 //   ├ composer ─────────────────────────────────────────────────┤
+//   │ [img.png ×] [app.log ×]   (dropped, pasted or picked files)│
+//   │ [📎] message…                                    [■] [↑]  │
 //   │ [Ask|Debug|Find bugs|Plan]             footer (e.g. meter)│
 //   └───────────────────────────────────────────────────────────┘
 //
@@ -33,7 +37,7 @@ const STICK_DISTANCE_PX = 8;
 const CONTINUE_PROMPT = "Continue where you stopped.";
 const MODES = Object.values(ChatMode);
 
-type Queued = { id: number; text: string; mode: ChatMode };
+type Queued = { id: number; text: string; mode: ChatMode; files: FileUIPart[] };
 
 // Lets the parent prefill or send a message, e.g. from a finding's "Ask".
 export type ChatHandle = {
@@ -106,43 +110,66 @@ export function ChatPanel(props: Props) {
   const [sending, setSending] = useState(false);
   const [mode, setMode] = useState(ChatMode.Ask);
   const [queue, setQueue] = useState<Queued[]>([]);
+  const [files, setFiles] = useState<FileUIPart[]>([]);
+  const [dragging, setDragging] = useState(false);
+  const fileInputRef = useRef<HTMLInputElement>(null);
   const queueId = useRef(0);
   const ownInputRef = useRef<HTMLTextAreaElement>(null);
   const inputRef = props.inputRef ?? ownInputRef;
   const { scrollRef, contentRef, onScroll, pinned, follow, jumpToLatest } = useStickToBottom();
   const busy = sending || status === "submitted" || status === "streaming";
 
-  // mode: the queued message's, else the selected one.
-  async function send(text: string, as: ChatMode = mode) {
-    if (!text.trim()) {
+  // mode and attached: the queued message's, else the composer's.
+  async function send(text: string, as: ChatMode = mode, attached: FileUIPart[] = []) {
+    const trimmed = text.trim();
+    if (!trimmed && attached.length === 0) {
       return;
     }
 
     if (busy) {
-      setQueue((q) => [...q, { id: ++queueId.current, text: text.trim(), mode: as }]);
+      setQueue((q) => [...q, { id: ++queueId.current, text: trimmed, mode: as, files: attached }]);
       setDraft("");
+      setFiles((f) => (f === attached ? [] : f));
       return;
     }
 
     setSending(true);
     try {
-      if (beforeSend && !(await beforeSend(text.trim(), { messages, busy: false, replace: setMessages }))) {
+      // A files-only message is named by its files, e.g. for the thread title.
+      const label = trimmed || attached.map((f) => f.filename ?? "file").join(", ");
+      if (beforeSend && !(await beforeSend(label, { messages, busy: false, replace: setMessages }))) {
         return;
       }
 
       follow();
-      void sendMessage({ text: text.trim() }, { body: { mode: as } });
-      setDraft((d) => (d.trim() === text.trim() ? "" : d));
+      void sendMessage(trimmed ? { text: trimmed, files: attached } : { files: attached }, { body: { mode: as } });
+      setDraft((d) => (d.trim() === trimmed ? "" : d));
+      setFiles((f) => (f === attached ? [] : f));
     } finally {
       setSending(false);
     }
+  }
+
+  // Dropped, pasted or picked files, up to MAX_FILES; each refused one
+  // shows why in a toast.
+  async function attach(picked: File[]) {
+    const room = MAX_FILES - files.length;
+    if (picked.length > room) {
+      toast.error(`At most ${MAX_FILES} files per message`);
+    }
+
+    const read = await Promise.allSettled(picked.slice(0, Math.max(0, room)).map(readAttachment));
+    const parts = read.flatMap((r) => (r.status === "fulfilled" ? [r.value] : []));
+    read.forEach((r) => r.status === "rejected" && toast.error((r.reason as Error).message));
+    setFiles((f) => [...f, ...parts].slice(0, MAX_FILES));
+    inputRef.current?.focus();
   }
 
   // Next queued message once the answer ended; errors wait for Retry.
   const sendNext = useEffectEvent(() => {
     const [next, ...rest] = queue;
     setQueue(rest);
-    void send(next.text, next.mode);
+    void send(next.text, next.mode, next.files);
   });
 
   useEffect(() => {
@@ -160,6 +187,7 @@ export function ChatPanel(props: Props) {
     setQueue((q) => q.filter((x) => x.id !== item.id));
     setDraft(item.text);
     setMode(item.mode);
+    setFiles(item.files);
     inputRef.current?.focus();
   }
 
@@ -177,8 +205,31 @@ export function ChatPanel(props: Props) {
   const last = messages.at(-1);
   const stopped = !busy && last?.role === "assistant" ? (last.metadata as ChatMetadata | undefined)?.stop : undefined;
 
+  // Files dragged over the panel; text drags (e.g. a selection) don't count.
+  function onDrag(e: React.DragEvent, over: boolean) {
+    if (!e.dataTransfer.types.includes("Files")) {
+      return;
+    }
+
+    e.preventDefault();
+    setDragging(over);
+  }
+
   return (
-    <div className="flex min-h-0 flex-1 flex-col">
+    <div
+      className="relative flex min-h-0 flex-1 flex-col"
+      onDragOver={(e) => onDrag(e, true)}
+      onDragLeave={(e) => !e.currentTarget.contains(e.relatedTarget as Node | null) && onDrag(e, false)}
+      onDrop={(e) => {
+        onDrag(e, false);
+        void attach([...e.dataTransfer.files]);
+      }}
+    >
+      {dragging && (
+        <div className="pointer-events-none absolute inset-2 z-20 flex items-center justify-center rounded-lg border-2 border-dashed border-ring bg-background/80 text-sm font-medium">
+          Drop files to attach · images, PDFs, text
+        </div>
+      )}
       <div className="relative flex min-h-0 flex-1 flex-col">
         <div ref={scrollRef} onScroll={onScroll} className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 py-4" aria-live="polite">
           <div ref={contentRef} className={columnClassName}>
@@ -240,11 +291,29 @@ export function ChatPanel(props: Props) {
         className="border-t p-3"
         onSubmit={(e) => {
           e.preventDefault();
-          void send(draft);
+          void send(draft, mode, files);
         }}
       >
         <div className={columnClassName}>
+          {files.length > 0 && (
+            <div className="mb-1.5">
+              <AttachmentList files={files} onRemove={(i) => setFiles((f) => f.filter((_, j) => j !== i))} />
+            </div>
+          )}
           <div className="flex items-end gap-2 rounded-lg border bg-background p-1.5 focus-within:border-ring focus-within:ring-3 focus-within:ring-ring/50">
+            <input
+              ref={fileInputRef}
+              type="file"
+              multiple
+              hidden
+              onChange={(e) => {
+                void attach([...(e.target.files ?? [])]);
+                e.target.value = "";
+              }}
+            />
+            <Button type="button" size="icon-sm" variant="ghost" onClick={() => fileInputRef.current?.click()} aria-label="Attach files">
+              <Paperclip />
+            </Button>
             <Textarea
               ref={inputRef}
               value={draft}
@@ -253,8 +322,16 @@ export function ChatPanel(props: Props) {
               onKeyDown={(e) => {
                 if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
                   e.preventDefault();
-                  void send(draft);
+                  void send(draft, mode, files);
                 }
+              }}
+              onPaste={(e) => {
+                if (e.clipboardData.files.length === 0) {
+                  return;
+                }
+
+                e.preventDefault();
+                void attach([...e.clipboardData.files]);
               }}
               rows={1}
               placeholder={mode === ChatMode.Ask ? placeholder : CHAT_MODES[mode].placeholder}
@@ -266,13 +343,13 @@ export function ChatPanel(props: Props) {
                 <Square />
               </Button>
             )}
-            {busy && draft.trim() ? (
+            {busy && (draft.trim() || files.length > 0) ? (
               <Button type="submit" size="icon-sm" variant="secondary" aria-label="Queue message">
                 <ListPlus />
               </Button>
             ) : (
               !busy && (
-                <Button type="submit" size="icon-sm" disabled={!draft.trim()} aria-label="Send">
+                <Button type="submit" size="icon-sm" disabled={!draft.trim() && files.length === 0} aria-label="Send">
                   <ArrowUp />
                 </Button>
               )
@@ -330,7 +407,8 @@ function QueueList({ queue, onEdit, onRemove }: { queue: Queued[]; onEdit: (q: Q
               title="Edit"
               className="min-w-0 flex-1 truncate text-left outline-none hover:underline focus-visible:underline"
             >
-              {item.text}
+              {item.text || item.files.map((f) => f.filename).join(", ")}
+              {item.text && item.files.length > 0 && <span className="text-muted-foreground"> · {item.files.length} files</span>}
             </button>
             <Button type="button" size="icon-xs" variant="ghost" onClick={() => onRemove(item)} aria-label="Remove from queue">
               <X />

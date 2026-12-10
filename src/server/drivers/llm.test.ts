@@ -144,6 +144,18 @@ describe("streamChat", () => {
     expect(new Set(ids).size).toBe(ids.length);
   });
 
+  it("sends attached text files to the model as text", async () => {
+    const source = "export const answer = 42;";
+    const file = { type: "file" as const, mediaType: "text/plain", filename: "answer.ts", url: `data:text/plain;base64,${Buffer.from(source).toString("base64")}` };
+    const message: UIMessage = { id: "u", role: "user", parts: [{ type: "text", text: "explain" }, file] };
+    const response = await streamChat(cfg, { instructions: "", messages: [message], tools: {}, onEnd: () => {} });
+    await response.text();
+
+    const sent = JSON.stringify(lastBody);
+    expect(sent).toContain("answer.ts");
+    expect(sent).toContain(source);
+  });
+
   it("sends the model's output token limit", async () => {
     const response = await streamChat(
       { ...cfg, maxOutputTokens: OUTPUT_LIMIT },

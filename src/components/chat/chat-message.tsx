@@ -5,6 +5,7 @@ import { getToolName, isToolUIPart, type UIMessage } from "ai";
 import { BookmarkPlus, Brain, ChevronRight, FileCode, FlaskConical, Layers, Loader2, Telescope, Wrench } from "lucide-react";
 import { cn } from "cn";
 import { citedFiles, splitFollowUps, SUMMARY_PREFIX, type ChatMetadata } from "@/lib/chat";
+import { AttachmentList } from "./attachments";
 import { CopyButton, Markdown, type CiteProps } from "./markdown";
 
 // One chat message: user bubble or assistant markdown,
@@ -35,9 +36,11 @@ export function ChatMessage({ message, onSave, onFollowUp, ...cite }: Props) {
   }
 
   if (message.role === "user") {
+    const files = message.parts.filter((p) => p.type === "file");
     return (
-      <div className="ml-10 rounded-lg bg-muted px-3 py-2 text-sm whitespace-pre-wrap">
-        {message.parts.map((p, i) => (p.type === "text" ? <Fragment key={i}>{p.text}</Fragment> : null))}
+      <div className="ml-10 flex flex-col gap-1.5 rounded-lg bg-muted px-3 py-2 text-sm whitespace-pre-wrap">
+        {files.length > 0 && <AttachmentList files={files} />}
+        <div>{message.parts.map((p, i) => (p.type === "text" ? <Fragment key={i}>{p.text}</Fragment> : null))}</div>
       </div>
     );
   }

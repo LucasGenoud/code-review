@@ -271,7 +271,7 @@ type ChatRequest = {
 export async function streamChat(cfg: ModelConfig, req: ChatRequest): Promise<Response> {
   const budget = req.budget ?? { steps: MAX_CHAT_STEPS, contextTokens: Infinity };
   const spent: TurnSpend = { input: 0, output: 0, nudges: 0 };
-  const parts = chatParts(cfg, req, budget, await convertToModelMessages(req.history ?? req.messages), spent);
+  const parts = chatParts(cfg, req, budget, await convertToModelMessages(inlineTextFiles(req.history ?? req.messages)), spent);
 
   // The last step's tokens are what the next turn sends again.
   let context = 0;
@@ -299,6 +299,25 @@ export async function streamChat(cfg: ModelConfig, req: ChatRequest): Promise<Re
       onEnd: ({ messages }) => req.onEnd(messages, withTools({ input: spent.input, output: spent.output }, req.toolUsage)),
     }),
   });
+}
+
+// Providers take images and PDFs as files, and reject other types. Other
+// attachments (code, logs, JSON) go as text instead:
+//   file answer.ts → "Attached file answer.ts:\n```\nexport const …\n```"
+const FILE_TYPES = /^(image\/|application\/pdf$)/;
+const DATA_URL = /^data:[^,]*;base64,/;
+
+function inlineTextFiles(messages: UIMessage[]): UIMessage[] {
+  return messages.map((m) => ({ ...m, parts: m.parts.map(textPart) }));
+}
+
+function textPart(part: UIMessage["parts"][number]): UIMessage["parts"][number] {
+  if (part.type !== "file" || FILE_TYPES.test(part.mediaType) || !DATA_URL.test(part.url)) {
+    return part;
+  }
+
+  const content = Buffer.from(part.url.replace(DATA_URL, ""), "base64").toString("utf8");
+  return { type: "text", text: `Attached file ${part.filename ?? "(unnamed)"}:\n\`\`\`\n${content}\n\`\`\`` };
 }
 
 function withTools(usage: Usage, tools: Usage | undefined): Usage {
