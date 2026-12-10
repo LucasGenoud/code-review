@@ -6,7 +6,7 @@ import os from "node:os";
 import path from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { ProviderKind } from "@/lib/domain";
-import { DocRole, DocSource, KnowledgeJob } from "@/lib/knowledge";
+import { DocRole, DocSource, KnowledgeJob, SearchMode } from "@/lib/knowledge";
 import type * as Knowledge from "./knowledge";
 
 // The knowledge base on a temporary repository: parsing, passages, word
@@ -21,7 +21,10 @@ let kb: typeof Knowledge;
 let projectId: number;
 let otherProjectId: number;
 let providers: typeof import("./providers");
+let settings: typeof import("./settings");
 let embedRequests = 0;
+// Model and texts of every /embeddings request.
+const embedCalls: { model: string; input: string[] }[] = [];
 
 function fakeVector(text: string): number[] {
   const v = new Array<number>(DIMENSIONS).fill(0);
@@ -70,8 +73,9 @@ beforeAll(async () => {
       body += part;
     }
 
-    const { input } = JSON.parse(body) as { input: string[] };
+    const { input, model } = JSON.parse(body) as { input: string[]; model: string };
     embedRequests++;
+    embedCalls.push({ model, input });
     res.writeHead(200, { "content-type": "application/json" });
     res.end(JSON.stringify({ data: input.map((t, index) => ({ index, embedding: fakeVector(t) })), usage: { prompt_tokens: input.length, total_tokens: input.length } }));
   });
@@ -91,6 +95,7 @@ beforeAll(async () => {
   process.env.DATA_DIR = path.join(tmp, "data");
   process.env.REPO_ROOT = tmp;
   providers = await import("./providers");
+  settings = await import("./settings");
   const projects = await import("./projects");
   kb = await import("./knowledge");
   projectId = (await projects.addProject(repo)).id;
@@ -208,6 +213,68 @@ describe("search", () => {
   });
 });
 
+describe("retrieval settings", () => {
+  it("embeds with its own model and instructions", async () => {
+    const original = settings.getRagSettings();
+    const providerId = providers.saveProvider({ name: "harrier", kind: ProviderKind.Compatible, baseUrl: `http://localhost:${(server.address() as AddressInfo).port}/v1`, apiKey: "" });
+    const saved = await kb.saveRetrieval({ ...original, providerId, model: "harrier-fake", queryPrefix: "Instruct: docs\nQuery: ", documentPrefix: "doc: " });
+    const status = await embedded();
+    embedCalls.length = 0;
+    await kb.searchKnowledge(projectId, "merchant balance", 1);
+
+    expect(saved).toEqual({ dimensions: DIMENSIONS, resplit: 0 });
+    expect(status).toMatchObject({ model: "harrier-fake", embedded: status.passages });
+    expect(embedCalls).toEqual([{ model: "harrier-fake", input: ["Instruct: docs\nQuery: merchant balance"] }]);
+
+    // A new document instruction re-embeds every passage with it.
+    await kb.saveRetrieval({ ...settings.getRagSettings(), documentPrefix: "passage: " });
+    await embedded();
+    embedCalls.length = 0;
+    await kb.saveRetrieval({ ...settings.getRagSettings(), documentPrefix: "doc: " });
+    await embedded();
+    // Saving probes the model once with a code snippet.
+    const texts = embedCalls.flatMap((c) => c.input).filter((t) => !t.startsWith("function"));
+    expect(texts.length).toBe(status.passages);
+    expect(texts.every((t) => t.startsWith("doc: "))).toBe(true);
+  });
+
+  it("re-splits documents at a new passage size", async () => {
+    const original = settings.getRagSettings();
+    const paragraphs = Array.from({ length: 4 }, (_, i) => `Paragraph ${i} ${"about refunds ".repeat(20)}`);
+    const policy = await kb.addPasted(projectId, { title: "Policy", text: paragraphs.join("\n\n") });
+    const before = (await embedded()).passages;
+    const saved = await kb.saveRetrieval({ ...original, passageChars: 300, overlapChars: 0 });
+    const after = await embedded();
+
+    expect(saved.resplit).toBe(kb.listDocuments(projectId).length + kb.listDocuments(otherProjectId).length);
+    expect(after.passages).toBeGreaterThan(before);
+    expect(after.embedded).toBe(after.passages);
+
+    await kb.saveRetrieval(original);
+    expect((await embedded()).passages).toBe(before);
+    kb.removeKnowledgeDoc(projectId, policy.id);
+  });
+
+  it("searches by words only without calling the model", async () => {
+    const original = settings.getRagSettings();
+    await kb.saveRetrieval({ ...original, searchMode: SearchMode.Words });
+    embedRequests = 0;
+    const hits = await kb.searchKnowledge(projectId, "second approver", 1);
+
+    expect(kb.knowledgeStatus(projectId)).toMatchObject({ semantic: false, model: null });
+    expect(hits[0].text).toContain("second approver");
+    expect(embedRequests).toBe(0);
+
+    await kb.saveRetrieval(original);
+    await embedded();
+  });
+
+  it("refuses an own provider without a model", async () => {
+    const original = settings.getRagSettings();
+    await expect(kb.saveRetrieval({ ...original, providerId: original.providerId ?? 1, model: " " })).rejects.toThrow("Enter the embedding model id");
+  });
+});
+
 describe("assistant", () => {
   it("lists documents with their sections for the instructions", () => {
     const text = kb.knowledgeContext(projectId, 10_000);
@@ -242,6 +309,16 @@ describe("assistant", () => {
     expect(kb.listDocuments(projectId).find((d) => d.id === adr.id)!.role).toBe(DocRole.Guide);
     expect(() => kb.setKnowledgeRole(otherProjectId, adr.id, DocRole.Reference)).toThrow();
     kb.setKnowledgeRole(projectId, adr.id, DocRole.Reference);
+  });
+
+  it("opens a cited passage with its neighbors", async () => {
+    const spec = kb.listDocuments(projectId).find((d) => d.title === "Payments spec")!;
+    const ids = kb.documentDetail(projectId, spec.id).passages.map((p) => p.id);
+    const second = kb.passageDetail(projectId, ids[1]);
+
+    expect(second).toMatchObject({ position: 2, total: ids.length, previous: ids[0], next: ids[2] });
+    expect(kb.passageDetail(projectId, ids[0]).previous).toBeNull();
+    expect(() => kb.passageDetail(otherProjectId, ids[0])).toThrow(`No passage K${ids[0]}`);
   });
 
   it("searches and reads through tools, citing passages as [K<id>]", async () => {

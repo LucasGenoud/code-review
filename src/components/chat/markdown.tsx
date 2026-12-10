@@ -7,6 +7,7 @@ import remarkGfm from "remark-gfm";
 import { BookOpen, Check, Copy } from "lucide-react";
 import { toast } from "sonner";
 import { cn } from "cn";
+import { PASSAGE_CITATION, passageIds } from "@/lib/knowledge";
 import { MermaidDiagram } from "./mermaid-diagram";
 
 // Chat answers as GitHub-flavored markdown: lists, tables, links,
@@ -15,7 +16,7 @@ import { MermaidDiagram } from "./mermaid-diagram";
 //   #12              → onCite(12), when 12 is a finding of the review
 //   `src/app.ts:40`  → onOpenFile("src/app.ts", 40)
 //   src/app.ts:40    → same, outside code (needs a "/" to tell it from host:port)
-//   [K12]            → onOpenPassage(12): a knowledge base passage
+//   [K12], [K12, K14] → onOpenPassage(12): a knowledge base passage
 //   ```mermaid       → a rendered diagram (see MermaidDiagram)
 
 export type CiteProps = {
@@ -42,8 +43,7 @@ const CODE_FILE_REF = /^([\w./-]+\.\w{1,8}):(\d+)(?:-\d+)?$/;
 // Link targets for references, e.g. "#finding-12", "#file=src%2Fapp.ts&line=40".
 const FINDING_HREF = /^#finding-(\d+)$/;
 const FILE_HREF = /^#file=([^&]+)&line=(\d+)$/;
-// "[K12]", not already a link; its link target "#passage-12".
-const PASSAGE_REF = /\[K(\d+)\](?!\()/g;
+// Passage link target, e.g. "#passage-12".
 const PASSAGE_HREF = /^#passage-(\d+)$/;
 const LANGUAGE_CLASS = /^language-(.+)$/;
 const MERMAID = "mermaid";
@@ -86,7 +86,10 @@ function linkRefs(text: string, findingIds: Set<number>, files: boolean, passage
       const findings = segment.replace(FINDING_REF, (match, lead: string, id: string) =>
         findingIds.has(Number(id)) ? `${lead}[#${id}](#finding-${id})` : match,
       );
-      const cited = passages ? findings.replace(PASSAGE_REF, (_, id: string) => `[K${id}](#passage-${id})`) : findings;
+      // "[K12, K14]" → one chip per passage.
+      const cited = passages
+        ? findings.replace(PASSAGE_CITATION, (_, group: string) => passageIds(group).map((id) => `[K${id}](#passage-${id})`).join(" "))
+        : findings;
       if (!files) {
         return cited;
       }

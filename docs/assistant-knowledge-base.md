@@ -66,6 +66,24 @@ model; with one (Settings → Semantic search), cosine similarity is fused
 with BM25 by reciprocal rank fusion. Embedding runs in the background
 after each upload; changing the embedding model re-embeds on demand.
 
+**Settings → Knowledge base** (app-wide):
+
+- Embedding: the code search model, or its own provider and model, e.g.
+  microsoft/harrier-oss-v1-0.6b on vLLM or TEI. A query instruction
+  (Harrier, Qwen3, E5 need one; a documentation-retrieval preset is
+  given) and a document instruction (nomic, E5). Vectors are stored per
+  model and document instruction, so changing either re-embeds.
+  Requests carry a configurable number of passages.
+- Passages: size and overlap. Changing them re-splits every document
+  from its stored text; passage ids change.
+- Search: words + meaning, words only, or meaning only; minimum
+  similarity; passages attached per question, and in Docs mode.
+
+**Citations**: [K12] and [K12, K14] in answers become chips; answers
+list cited passages under Sources; knowledge tool calls list the
+passages they returned. A chip opens the passage sheet: text, previous
+and next passage, and the document on the Knowledge page scrolled to it.
+
 **UI**: Project → Knowledge. Document list (format, size, passages,
 status), preview of the parsed Markdown, delete, search box to test
 retrieval, "Generate review rules".

@@ -2,6 +2,8 @@
 
 import { connection } from "next/server";
 import { refresh } from "next/cache";
+import type { RagSettings } from "@/lib/knowledge";
+import * as knowledge from "@/server/services/knowledge";
 import * as providers from "@/server/services/providers";
 import * as sandbox from "@/server/services/sandbox";
 import * as settings from "@/server/services/settings";
@@ -11,6 +13,7 @@ import { attempt } from "../result";
 
 export type { AppSettings, EmbeddingSettings, PromptView, SandboxSettings } from "@/server/services/settings";
 export type { SandboxStatus } from "@/lib/sandbox";
+export type { RagSettings } from "@/lib/knowledge";
 export type { Model, ModelInput, ProviderInput, ProviderView } from "@/server/services/providers";
 
 export async function getSettings() {
@@ -80,6 +83,19 @@ export async function getEmbeddingSettings() {
 // vector size; null when semantic search was turned off.
 export async function saveEmbeddingSettings(input: settings.EmbeddingSettings) {
   const result = await attempt(() => providers.setEmbeddingModel(input));
+  refresh();
+  return result;
+}
+
+export async function getRagSettings() {
+  await connection();
+  return settings.getRagSettings();
+}
+
+// Tests the embedding model, saves, re-splits documents when the passage
+// size changed and re-embeds in the background.
+export async function saveRagSettings(input: RagSettings) {
+  const result = await attempt(() => knowledge.saveRetrieval(input));
   refresh();
   return result;
 }

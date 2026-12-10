@@ -31,6 +31,7 @@ import { memoryContext, noteTools } from "./notes";
 import { relevantCode } from "./retrieval";
 import { semanticSearch } from "./semanticIndex";
 import { runCode, usableLanguages } from "./sandbox";
+import { getRagSettings } from "./settings";
 import { rangeLabel } from "./reviews";
 import type { RulesSnapshot } from "./rules";
 
@@ -65,11 +66,9 @@ const KNOWLEDGE_HEADING = `## Likely relevant knowledge
 Knowledge base passages matching the question; they may be off-topic. Cite the ones you use as [K<id>]. Not shown to the developer.`;
 const GUIDES_HEADING = `## Coding guides for this change
 Passages of the project's coding guides matching the request; the change must follow them. Read the rest of a guide when it applies. Not shown to the developer.`;
-// Passages attached per question: in Docs mode, the knowledge base is the
-// subject and gets more room; Plan and Implement split theirs between the
-// coding guides and the other documents.
-const SEED_PASSAGES = 4;
-const DOCS_PASSAGES = 8;
+// Passages attached per question (Settings → Knowledge base): in Docs
+// mode, the knowledge base is the subject and gets more room; Plan and
+// Implement get as many from the coding guides as from the other documents.
 const DOCS_SEED_FACTOR = 2;
 const WRITES_CODE = new Set([ChatMode.Plan, ChatMode.Implement]);
 // Semantic search chunks fused into the seed.
@@ -414,20 +413,21 @@ async function seedFor(view: RepoView, question: string, budget: number): Promis
 //   Plan, Implement  coding guides, then the other documents
 //   other modes      a few passages, any document
 async function knowledgeSeeds(projectId: number, mode: ChatMode, question: string, budget: number): Promise<string[]> {
+  const { questionPassages, docsPassages } = getRagSettings();
   if (mode === ChatMode.Docs) {
-    const passages = await knowledgeSeed(projectId, question, budget * DOCS_SEED_FACTOR, DOCS_PASSAGES, null);
+    const passages = await knowledgeSeed(projectId, question, budget * DOCS_SEED_FACTOR, docsPassages, null);
     return [passages && `${KNOWLEDGE_HEADING}\n${passages}`];
   }
 
   if (!WRITES_CODE.has(mode)) {
-    const passages = await knowledgeSeed(projectId, question, budget, SEED_PASSAGES, null);
+    const passages = await knowledgeSeed(projectId, question, budget, questionPassages, null);
     return [passages && `${KNOWLEDGE_HEADING}\n${passages}`];
   }
 
   const half = Math.floor(budget / 2);
   const [guides, references] = await Promise.all([
-    knowledgeSeed(projectId, question, half, SEED_PASSAGES, DocRole.Guide),
-    knowledgeSeed(projectId, question, half, SEED_PASSAGES, DocRole.Reference),
+    knowledgeSeed(projectId, question, half, questionPassages, DocRole.Guide),
+    knowledgeSeed(projectId, question, half, questionPassages, DocRole.Reference),
   ]);
   return [guides && `${GUIDES_HEADING}\n${guides}`, references && `${KNOWLEDGE_HEADING}\n${references}`];
 }

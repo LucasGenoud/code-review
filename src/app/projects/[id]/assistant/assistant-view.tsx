@@ -329,7 +329,7 @@ export function AssistantView({ project, model, initialThreads, initialThreadId,
       </section>
 
       <FileSheet projectId={project.id} file={viewing} onClose={() => setViewing(null)} />
-      <PassageSheet projectId={project.id} passageId={passage} onClose={() => setPassage(null)} />
+      <PassageSheet projectId={project.id} passageId={passage} onOpen={setPassage} onClose={() => setPassage(null)} />
 
       <NoteDialog
         projectId={project.id}

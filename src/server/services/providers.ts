@@ -16,7 +16,7 @@ import {
 } from "@/server/drivers/providerStore";
 import type { Model, Provider } from "@/server/drivers/schema";
 import { InputError } from "./errors";
-import { getEmbeddingSettings, getSettings, saveEmbeddingSettings, saveSettings, type EmbeddingSettings } from "./settings";
+import { getEmbeddingSettings, getRagSettings, getSettings, saveEmbeddingSettings, saveSettings, type EmbeddingSettings } from "./settings";
 
 export type { Model };
 
@@ -164,6 +164,22 @@ export function resolveEmbedding(): EmbeddingConfig | null {
   return { kind: p.kind, baseUrl: p.baseUrl, apiKey: p.apiKey ? decrypt(p.apiKey) : null, name: model };
 }
 
+// The knowledge base's embedding model: its own, else the code search
+// model; null when neither is set.
+export function resolveKnowledgeEmbedding(): EmbeddingConfig | null {
+  const { providerId, model } = getRagSettings();
+  if (providerId === null) {
+    return resolveEmbedding();
+  }
+
+  const p = providerById(providerId);
+  if (!p || !model) {
+    return null;
+  }
+
+  return { kind: p.kind, baseUrl: p.baseUrl, apiKey: p.apiKey ? decrypt(p.apiKey) : null, name: model };
+}
+
 // Saves the embedding model after one test call, so a wrong model id or a
 // provider without embeddings fails here, not mid-index. Returns the
 // vector size. Empty model = semantic search off.
@@ -173,7 +189,15 @@ export async function setEmbeddingModel(input: EmbeddingSettings): Promise<numbe
     return null;
   }
 
-  const p = providerById(input.providerId);
+  const size = await testEmbedding(input.providerId, input.model);
+  saveEmbeddingSettings({ providerId: input.providerId, model: input.model.trim(), queryPrefix: input.queryPrefix });
+  return size;
+}
+
+// One call to a provider's embedding model, so a wrong model id or a
+// provider without embeddings fails on save. Returns the vector size.
+export async function testEmbedding(providerId: number, model: string): Promise<number> {
+  const p = providerById(providerId);
   if (!p) {
     throw new InputError("Unknown provider");
   }
@@ -182,12 +206,11 @@ export async function setEmbeddingModel(input: EmbeddingSettings): Promise<numbe
     throw new InputError("Anthropic has no embeddings API: pick an OpenAI or OpenAI-compatible provider.");
   }
 
-  const cfg = { kind: p.kind, baseUrl: p.baseUrl, apiKey: p.apiKey ? decrypt(p.apiKey) : null, name: input.model.trim() };
+  const cfg = { kind: p.kind, baseUrl: p.baseUrl, apiKey: p.apiKey ? decrypt(p.apiKey) : null, name: model.trim() };
   const test = await embedTexts(cfg, ["function add(a, b) { return a + b; }"]).catch((e: Error) => {
     throw new InputError(`Embedding test failed: ${e.message}`);
   });
 
-  saveEmbeddingSettings({ providerId: p.id, model: cfg.name, queryPrefix: input.queryPrefix });
   return test.vectors[0].length;
 }
 

@@ -61,10 +61,13 @@ type Props = {
   initialStatus: KnowledgeStatus;
   initialRulesJob: RulesJobStatus;
   initialDocId: number | null;
+  // Passage to scroll to and highlight in the document's preview.
+  initialPassageId: number | null;
 };
 
-export function KnowledgeView({ projectId, documents, initialStatus, initialRulesJob, initialDocId }: Props) {
+export function KnowledgeView({ projectId, documents, initialStatus, initialRulesJob, initialDocId, initialPassageId }: Props) {
   const [selected, setSelected] = useState<number | null>(initialDocId ?? documents[0]?.id ?? null);
+  const [focused, setFocused] = useState<number | null>(initialPassageId);
   // The first document after the selected one was deleted, or the first upload.
   const current = documents.find((d) => d.id === selected) ?? documents[0] ?? null;
 
@@ -82,11 +85,21 @@ export function KnowledgeView({ projectId, documents, initialStatus, initialRule
       ) : (
         <div className="grid gap-6 lg:grid-cols-[20rem_minmax(0,1fr)]">
           <DocumentList documents={documents} selected={current?.id ?? null} onSelect={setSelected} />
-          {current && <DocumentPreview key={current.id} projectId={projectId} document={current} onRemoved={() => setSelected(null)} />}
+          {current && (
+            <DocumentPreview key={current.id} projectId={projectId} document={current} focused={focused} onRemoved={() => setSelected(null)} />
+          )}
         </div>
       )}
 
-      {documents.length > 0 && <SearchCard projectId={projectId} />}
+      {documents.length > 0 && (
+        <SearchCard
+          projectId={projectId}
+          onOpen={(hit) => {
+            setSelected(hit.documentId);
+            setFocused(hit.id);
+          }}
+        />
+      )}
     </div>
   );
 }
@@ -276,6 +289,9 @@ function PasteDialog({ projectId, open, onClose }: { projectId: number; open: bo
 // --- status ------------------------------------------------------------------
 
 // Passages and embedding progress; polls while embedding.
+// Settings → Knowledge base: embedding model, passage size, ranking.
+const SETTINGS_HREF = "/settings#knowledge";
+
 function StatusLine({ projectId, initial, documents }: { projectId: number; initial: KnowledgeStatus; documents: DocumentView[] }) {
   const [status, setStatus] = useState(initial);
   const embedding = status.job === KnowledgeJob.Embedding;
@@ -317,7 +333,7 @@ function StatusLine({ projectId, initial, documents }: { projectId: number; init
       {!status.semantic && (
         <span>
           · search by words only.{" "}
-          <Link href="/settings" className="text-foreground underline underline-offset-2">
+          <Link href={SETTINGS_HREF} className="text-foreground underline underline-offset-2">
             Set an embedding model
           </Link>{" "}
           to search by meaning too.
@@ -329,7 +345,14 @@ function StatusLine({ projectId, initial, documents }: { projectId: number; init
           <Progress value={status.total > 0 ? (100 * status.done) / status.total : 0} className="w-24" aria-label="Embedding progress" />
         </span>
       )}
-      {status.semantic && !embedding && <span>· {status.embedded.toLocaleString()} embedded for search by meaning</span>}
+      {status.semantic && !embedding && (
+        <span>
+          · {status.embedded.toLocaleString()} embedded with{" "}
+          <Link href={SETTINGS_HREF} className="font-mono text-foreground underline underline-offset-2" title="Retrieval settings">
+            {status.model}
+          </Link>
+        </span>
+      )}
       {status.semantic && !embedding && status.embedded < status.passages && (
         <Button size="xs" variant="outline" onClick={() => void embed()}>
           Embed {(status.passages - status.embedded).toLocaleString()} passages
@@ -372,10 +395,11 @@ function DocumentList({ documents, selected, onSelect }: ListProps) {
   );
 }
 
-type PreviewProps = { projectId: number; document: DocumentView; onRemoved: () => void };
+// focused: a passage to scroll to and highlight, when it is in this document.
+type PreviewProps = { projectId: number; document: DocumentView; focused: number | null; onRemoved: () => void };
 
 // The document's passages as the Assistant sees them, with rename and delete.
-function DocumentPreview({ projectId, document: d, onRemoved }: PreviewProps) {
+function DocumentPreview({ projectId, document: d, focused, onRemoved }: PreviewProps) {
   const [passages, setPassages] = useState<PassageView[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [editing, setEditing] = useState(false);
@@ -390,6 +414,15 @@ function DocumentPreview({ projectId, document: d, onRemoved }: PreviewProps) {
       setPassages(result.data.passages);
     });
   }, [projectId, d.id, d.updatedAt]);
+
+  // Bring the focused passage into view once the passages are shown.
+  useEffect(() => {
+    if (focused === null || !passages?.some((p) => p.id === focused)) {
+      return;
+    }
+
+    document.getElementById(`passage-${focused}`)?.scrollIntoView({ block: "center", behavior: "smooth" });
+  }, [focused, passages]);
 
   async function rename(title: string) {
     setEditing(false);
@@ -466,7 +499,11 @@ function DocumentPreview({ projectId, document: d, onRemoved }: PreviewProps) {
       {passages && (
         <ol className="flex max-h-[32rem] flex-col gap-3 overflow-y-auto pr-1">
           {passages.map((p) => (
-            <li key={p.id} className="rounded-lg border bg-muted/30 px-3 py-2 text-sm">
+            <li
+              key={p.id}
+              id={`passage-${p.id}`}
+              className={cn("scroll-mt-4 rounded-lg border bg-muted/30 px-3 py-2 text-sm", p.id === focused && "border-violet-500 ring-2 ring-violet-500/30")}
+            >
               <p className="mb-1 flex items-center gap-2 text-[11px] text-muted-foreground">
                 <span className="font-mono text-violet-700 dark:text-violet-300">K{p.id}</span>
                 <span className="truncate">{p.heading || d.title}</span>
@@ -562,7 +599,8 @@ function RulesCard({ projectId, documents, initial }: RulesProps) {
 // --- search ------------------------------------------------------------------
 
 // Tries a query: the passages the Assistant would get for it.
-function SearchCard({ projectId }: { projectId: number }) {
+// onOpen: shows a hit in its document's preview.
+function SearchCard({ projectId, onOpen }: { projectId: number; onOpen: (hit: PassageView) => void }) {
   const [query, setQuery] = useState("");
   const [hits, setHits] = useState<PassageView[] | null>(null);
   const [pending, startTransition] = useTransition();
@@ -604,12 +642,19 @@ function SearchCard({ projectId }: { projectId: number }) {
         {hits && hits.length > 0 && (
           <ol className="flex flex-col gap-2">
             {hits.map((h) => (
-              <li key={h.id} className="rounded-lg border px-3 py-2 text-sm">
-                <p className="mb-1 flex items-center gap-2 text-[11px] text-muted-foreground">
-                  <span className="font-mono text-violet-700 dark:text-violet-300">K{h.id}</span>
-                  <span className="truncate">{passageLabel(h.title, h.heading)}</span>
-                </p>
-                <p className="line-clamp-4 whitespace-pre-wrap">{h.text}</p>
+              <li key={h.id}>
+                <button
+                  type="button"
+                  onClick={() => onOpen(h)}
+                  title="Show in its document"
+                  className="w-full rounded-lg border px-3 py-2 text-left text-sm outline-none hover:bg-muted/50 focus-visible:ring-2 focus-visible:ring-ring/50"
+                >
+                  <span className="mb-1 flex items-center gap-2 text-[11px] text-muted-foreground">
+                    <span className="font-mono text-violet-700 dark:text-violet-300">K{h.id}</span>
+                    <span className="truncate">{passageLabel(h.title, h.heading)}</span>
+                  </span>
+                  <span className="line-clamp-4 block whitespace-pre-wrap">{h.text}</span>
+                </button>
               </li>
             ))}
           </ol>

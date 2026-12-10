@@ -2,23 +2,29 @@
 
 import { useEffect, useState } from "react";
 import Link from "next/link";
-import { BookOpen, Loader2 } from "lucide-react";
+import { BookOpen, ChevronLeft, ChevronRight, Loader2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "@/components/ui/sheet";
 import { Markdown } from "@/components/chat/markdown";
-import { passageLabel } from "@/lib/knowledge";
-import { passageDetail, type PassageView } from "@/app/knowledge/actions";
+import { passageLabel, type PassageDetail } from "@/lib/knowledge";
+import { passageDetail } from "@/app/knowledge/actions";
 
-// A knowledge base passage cited as [K12] in an answer, with a link to its
-// document on the Knowledge page.
+// A knowledge base passage cited as [K12] in an answer: its text, the
+// previous and next passages of its document, and the document on the
+// Knowledge page scrolled to it.
+//
+//   Payments spec                       K12 · Payments spec › Refunds
+//   …passage text…
+//   [‹ Previous] 3 of 7 [Next ›]                         [Open document]
 
-type Props = { projectId: number; passageId: number | null; onClose: () => void };
+// onOpen: shows another passage, e.g. the next one.
+type Props = { projectId: number; passageId: number | null; onOpen: (id: number) => void; onClose: () => void };
 
-type Loaded = { id: number; passage: PassageView } | { id: number; error: string };
+type Loaded = { id: number; passage: PassageDetail } | { id: number; error: string };
 
 const NO_FINDINGS = new Set<number>();
 
-export function PassageSheet({ projectId, passageId, onClose }: Props) {
+export function PassageSheet({ projectId, passageId, onOpen, onClose }: Props) {
   const [loaded, setLoaded] = useState<Loaded | null>(null);
   const current = loaded && loaded.id === passageId ? loaded : null;
 
@@ -57,8 +63,25 @@ export function PassageSheet({ projectId, passageId, onClose }: Props) {
         </div>
 
         {passage && (
-          <div className="border-t px-4 py-2">
-            <Button variant="outline" size="sm" render={<Link href={`/projects/${projectId}/knowledge?doc=${passage.documentId}`} />} nativeButton={false}>
+          <div className="flex items-center gap-2 border-t px-4 py-2">
+            <Button variant="ghost" size="sm" disabled={passage.previous === null} onClick={() => passage.previous !== null && onOpen(passage.previous)}>
+              <ChevronLeft />
+              Previous
+            </Button>
+            <span className="text-xs text-muted-foreground">
+              {passage.position} of {passage.total}
+            </span>
+            <Button variant="ghost" size="sm" disabled={passage.next === null} onClick={() => passage.next !== null && onOpen(passage.next)}>
+              Next
+              <ChevronRight />
+            </Button>
+            <Button
+              variant="outline"
+              size="sm"
+              className="ml-auto"
+              render={<Link href={`/projects/${projectId}/knowledge?doc=${passage.documentId}&passage=${passage.id}`} />}
+              nativeButton={false}
+            >
               Open document
             </Button>
           </div>

@@ -2,9 +2,10 @@
 
 import { Fragment } from "react";
 import { getToolName, isToolUIPart, type UIMessage } from "ai";
-import { BookmarkPlus, Brain, ChevronRight, FileCode, FlaskConical, Layers, Loader2, Telescope, Wrench } from "lucide-react";
+import { BookmarkPlus, BookOpen, Brain, ChevronRight, FileCode, FlaskConical, Layers, Loader2, Telescope, Wrench } from "lucide-react";
 import { cn } from "cn";
 import { citedFiles, splitFollowUps, SUMMARY_PREFIX, type ChatMetadata } from "@/lib/chat";
+import { citedPassages } from "@/lib/knowledge";
 import { AttachmentList } from "./attachments";
 import { CopyButton, Markdown, type CiteProps } from "./markdown";
 
@@ -15,7 +16,7 @@ import { CopyButton, Markdown, type CiteProps } from "./markdown";
 // summary.
 //
 //   answer markdown …
-//   Sources  [pay.ts:42] [db.ts:7]
+//   Sources  [pay.ts:42] [db.ts:7] [K12] [K14]
 //   [Who rotates keys?] [Where is the secret?]     ← last answer only
 //   Copy · Save to memory
 
@@ -25,6 +26,9 @@ type ReasoningPart = Extract<UIMessage["parts"][number], { type: "reasoning" }>;
 const RUN_CODE = "run_code";
 const EXPLORE = "explore";
 const MAX_SOURCES = 8;
+// Knowledge tools list passages as "[K12] Payments spec › Refunds" lines.
+const KNOWLEDGE_TOOLS = new Set(["search_knowledge", "read_knowledge"]);
+const PASSAGE_LINE = /^\[K(\d+)\] (.+)$/gm;
 
 // onSave: offers "Save to memory" on answers; absent = not offered.
 // onFollowUp: shows the answer's follow-up questions as buttons; absent = hidden.
@@ -50,6 +54,7 @@ export function ChatMessage({ message, onSave, onFollowUp, ...cite }: Props) {
   const { followUps } = lastText < 0 ? { followUps: [] } : splitFollowUps((message.parts[lastText] as { text: string }).text);
   const answer = splitFollowUps(messageText(message)).body;
   const sources = cite.onOpenFile ? citedFiles(answer) : [];
+  const passages = cite.onOpenPassage ? citedPassages(answer) : [];
 
   return (
     <div className="group/answer flex flex-col gap-2 text-sm leading-relaxed">
@@ -70,9 +75,11 @@ export function ChatMessage({ message, onSave, onFollowUp, ...cite }: Props) {
           return <RunCodeCard key={i} part={part} />;
         }
 
-        return getToolName(part) === EXPLORE ? <ExploreCard key={i} part={part} {...cite} /> : <ToolChip key={i} part={part} />;
+        return getToolName(part) === EXPLORE ? <ExploreCard key={i} part={part} {...cite} /> : <ToolChip key={i} part={part} onOpenPassage={cite.onOpenPassage} />;
       })}
-      {sources.length > 0 && cite.onOpenFile && <Sources files={sources} onOpen={cite.onOpenFile} />}
+      {(sources.length > 0 || passages.length > 0) && (
+        <Sources files={sources} passages={passages} onOpen={cite.onOpenFile} onOpenPassage={cite.onOpenPassage} />
+      )}
       {onFollowUp && followUps.length > 0 && (
         <div className="flex flex-wrap gap-1.5" aria-label="Follow-up questions">
           {followUps.map((q) => (
@@ -107,9 +114,18 @@ export function ChatMessage({ message, onSave, onFollowUp, ...cite }: Props) {
   );
 }
 
-// The files an answer cites, as buttons opening each at its first cited line.
-function Sources({ files, onOpen }: { files: { path: string; line: number }[]; onOpen: (path: string, line: number) => void }) {
-  const shown = files.slice(0, MAX_SOURCES);
+type SourcesProps = {
+  files: { path: string; line: number }[];
+  passages: number[];
+  onOpen?: (path: string, line: number) => void;
+  onOpenPassage?: (id: number) => void;
+};
+
+// The files an answer cites, as buttons opening each at its first cited
+// line, then the knowledge base passages it cites.
+function Sources({ files, passages, onOpen, onOpenPassage }: SourcesProps) {
+  const shown = onOpen ? files.slice(0, MAX_SOURCES) : [];
+  const shownPassages = onOpenPassage ? passages.slice(0, MAX_SOURCES) : [];
 
   return (
     <div className="flex flex-wrap items-center gap-1.5 text-xs" aria-label="Sources">
@@ -118,7 +134,7 @@ function Sources({ files, onOpen }: { files: { path: string; line: number }[]; o
         <button
           key={f.path}
           type="button"
-          onClick={() => onOpen(f.path, f.line)}
+          onClick={() => onOpen!(f.path, f.line)}
           title={`${f.path}:${f.line}`}
           className="inline-flex max-w-56 items-center gap-1 rounded-md border bg-muted/40 px-1.5 py-0.5 font-mono text-[11px] text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50"
         >
@@ -126,7 +142,13 @@ function Sources({ files, onOpen }: { files: { path: string; line: number }[]; o
           <span className="truncate">{f.path.split("/").at(-1)}:{f.line}</span>
         </button>
       ))}
-      {files.length > shown.length && <span className="text-muted-foreground">+{files.length - shown.length}</span>}
+      {files.length > shown.length && shown.length > 0 && <span className="text-muted-foreground">+{files.length - shown.length}</span>}
+      {shownPassages.map((id) => (
+        <PassageButton key={id} id={id} onOpen={onOpenPassage!} />
+      ))}
+      {passages.length > shownPassages.length && shownPassages.length > 0 && (
+        <span className="text-muted-foreground">+{passages.length - shownPassages.length}</span>
+      )}
     </div>
   );
 }
@@ -200,23 +222,54 @@ function Reasoning({ part }: { part: ReasoningPart }) {
 }
 
 // "read_file shop/app.py", expandable to the tool output.
-function ToolChip({ part }: { part: ToolPart }) {
+// A knowledge base passage, opened in the passage sheet.
+function PassageButton({ id, label, onOpen }: { id: number; label?: string; onOpen: (id: number) => void }) {
+  return (
+    <button
+      type="button"
+      onClick={() => onOpen(id)}
+      title={label ? `K${id} · ${label}` : `Open passage K${id}`}
+      className="inline-flex max-w-72 items-center gap-1 rounded-md border border-violet-500/30 bg-violet-500/10 px-1.5 py-0.5 text-[11px] text-violet-700 outline-none hover:bg-violet-500/20 focus-visible:ring-2 focus-visible:ring-ring/50 dark:text-violet-300"
+    >
+      <BookOpen className="size-3 shrink-0" aria-hidden />
+      <span className="font-mono">K{id}</span>
+      {label && <span className="truncate">{label}</span>}
+    </button>
+  );
+}
+
+// A tool call; knowledge searches and reads also list the passages they
+// returned, each one click from the passage sheet.
+function ToolChip({ part, onOpenPassage }: { part: ToolPart; onOpenPassage?: (id: number) => void }) {
   const done = part.state === "output-available" || part.state === "output-error";
+  const found =
+    onOpenPassage && part.state === "output-available" && KNOWLEDGE_TOOLS.has(getToolName(part))
+      ? [...String(part.output ?? "").matchAll(PASSAGE_LINE)].map((m) => ({ id: Number(m[1]), label: m[2] }))
+      : [];
 
   return (
-    <details className="group text-xs">
-      <summary className="inline-flex max-w-full cursor-pointer list-none items-center gap-1.5 rounded-md border bg-muted/40 px-2 py-0.5 text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50">
-        {done ? <Wrench className="size-3" aria-hidden /> : <Loader2 className="size-3 animate-spin" aria-hidden />}
-        <span className="font-mono">{getToolName(part)}</span>
-        <span className="truncate font-mono opacity-70">{inputSummary(part.input)}</span>
-        {done && <ChevronRight className="size-3 transition-transform group-open:rotate-90" aria-hidden />}
-      </summary>
-      {done && (
-        <pre className="mt-1 max-h-60 overflow-auto rounded-md bg-muted px-2.5 py-2 font-mono text-[11px] leading-relaxed whitespace-pre-wrap">
-          {part.state === "output-error" ? part.errorText : String(part.output ?? "")}
-        </pre>
+    <div className="flex flex-col gap-1">
+      <details className="group text-xs">
+        <summary className="inline-flex max-w-full cursor-pointer list-none items-center gap-1.5 rounded-md border bg-muted/40 px-2 py-0.5 text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50">
+          {done ? <Wrench className="size-3" aria-hidden /> : <Loader2 className="size-3 animate-spin" aria-hidden />}
+          <span className="font-mono">{getToolName(part)}</span>
+          <span className="truncate font-mono opacity-70">{inputSummary(part.input)}</span>
+          {done && <ChevronRight className="size-3 transition-transform group-open:rotate-90" aria-hidden />}
+        </summary>
+        {done && (
+          <pre className="mt-1 max-h-60 overflow-auto rounded-md bg-muted px-2.5 py-2 font-mono text-[11px] leading-relaxed whitespace-pre-wrap">
+            {part.state === "output-error" ? part.errorText : String(part.output ?? "")}
+          </pre>
+        )}
+      </details>
+      {found.length > 0 && (
+        <div className="flex flex-wrap gap-1" aria-label="Passages found">
+          {found.map((f) => (
+            <PassageButton key={f.id} id={f.id} label={f.label} onOpen={onOpenPassage!} />
+          ))}
+        </div>
       )}
-    </details>
+    </div>
   );
 }
 

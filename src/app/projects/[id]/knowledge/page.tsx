@@ -7,7 +7,8 @@ import { knowledgeRulesStatus, knowledgeStatus, listDocuments } from "@/app/know
 import { KnowledgeView } from "./knowledge-view";
 
 // A project's knowledge base: documents the Assistant consults and review
-// rules are generated from. ?doc=3 opens a document's preview.
+// rules are generated from. ?doc=3 opens a document's preview; &passage=12
+// scrolls it to passage K12.
 export default function KnowledgePage({ params, searchParams }: PageProps<"/projects/[id]/knowledge">) {
   return (
     <main className="mx-auto w-full max-w-6xl px-4 py-8">
@@ -31,7 +32,9 @@ async function Knowledge({ params, searchParams }: KnowledgeProps) {
 
   const { project } = await getProject(id).catch(() => notFound());
   const [documents, status, rulesJob] = await Promise.all([listDocuments(id), knowledgeStatus(id), knowledgeRulesStatus(id)]);
-  const requested = Number((await searchParams).doc);
+  const query = await searchParams;
+  const requested = Number(query.doc);
+  const passage = Number(query.passage);
 
   return (
     <div className="flex flex-col gap-6">
@@ -51,6 +54,7 @@ async function Knowledge({ params, searchParams }: KnowledgeProps) {
         initialStatus={status}
         initialRulesJob={rulesJob}
         initialDocId={documents.some((d) => d.id === requested) ? requested : null}
+        initialPassageId={Number.isInteger(passage) && passage > 0 ? passage : null}
       />
     </div>
   );

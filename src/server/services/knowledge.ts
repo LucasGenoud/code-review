@@ -1,7 +1,7 @@
 import path from "node:path";
 import picomatch from "picomatch";
 import { z } from "zod";
-import { DocRole, DocSource, KnowledgeJob, passageLabel, type DocumentView, type KnowledgeStatus, type PassageView } from "@/lib/knowledge";
+import { DocRole, DocSource, KnowledgeJob, passageLabel, SearchMode, type DocumentView, type KnowledgeStatus, type PassageDetail, type PassageView, type RagSettings } from "@/lib/knowledge";
 import { contentHash } from "@/server/drivers/crypto";
 import { docFormat, parseDocument } from "@/server/drivers/documents";
 import { readBytes } from "@/server/drivers/fs";
@@ -26,12 +26,12 @@ import {
   type PassageRow,
 } from "@/server/drivers/knowledgeStore";
 import { defineTool, embedTexts, type ChatTool, type EmbeddingConfig } from "@/server/drivers/llm";
-import { projectById } from "@/server/drivers/projectStore";
+import { allProjects, projectById } from "@/server/drivers/projectStore";
 import type { KbDocument } from "@/server/drivers/schema";
 import { InputError } from "./errors";
-import { resolveEmbedding } from "./providers";
+import { resolveKnowledgeEmbedding, testEmbedding } from "./providers";
 import { questionTerms } from "./retrieval";
-import { getEmbeddingSettings } from "./settings";
+import { getRagSettings, saveRagSettings } from "./settings";
 
 // Knowledge base: a project's documents (specs, ADRs, guides, policies)
 // the Assistant consults and review rules are generated from.
@@ -43,16 +43,15 @@ import { getEmbeddingSettings } from "./settings";
 //               ├─ words ──► BM25 ─────────┐
 //               └─ background /embeddings ─┴─ RRF ─► passages, cited [K12]
 //
-// Search works by words alone; an embedding model (Settings → Semantic
-// search) adds search by meaning. Passages are embedded once per model.
+// Search works by words alone; an embedding model adds search by meaning.
+// Passages are embedded once per model. Sizes, model and ranking are set
+// in Settings → Knowledge base (RagSettings).
 
 // Passage size: blocks (paragraphs, code fences, tables) pack up to
-// TARGET_CHARS; a block over MAX_BLOCK_CHARS is cut at lines. A new
-// passage in the same section repeats the previous passage's last block
-// when it is short, so a sentence referring back keeps its context.
-const TARGET_CHARS = 1_500;
-const MAX_BLOCK_CHARS = 2_400;
-const OVERLAP_CHARS = 300;
+// passageChars; a block over passageChars × BLOCK_FACTOR is cut at lines.
+// A new passage in the same section repeats the previous passage's last
+// block up to overlapChars, so a sentence referring back keeps its context.
+const BLOCK_FACTOR = 1.6;
 const MAX_PASSAGES = 5_000;
 const MAX_UPLOAD_BYTES = 25 * 1024 * 1024;
 const MAX_TITLE = 160;
@@ -71,10 +70,11 @@ const BM25_K1 = 1.2;
 const BM25_B = 0.75;
 const RRF_K = 60;
 const SEMANTIC_POOL = 50;
-// Below this cosine similarity a passage found only by meaning is noise.
-const MIN_SIMILARITY = 0.3;
 const WORD = /[a-z0-9_]+/g;
-const EMBED_BATCH = 64;
+// Vectors embedded with a document instruction are stored under
+// "<model>#<hash of the instruction>", so changing it re-embeds.
+const INSTRUCTION_MARK = "#";
+const INSTRUCTION_HASH_CHARS = 8;
 
 // Tools and prompt sections.
 const DEFAULT_HITS = 6;
@@ -90,6 +90,14 @@ const GUIDE_NAME = /(^|\/)(agents|claude|contributing|conventions?|style|guideli
 type Indexed = { row: PassageRow; title: string; role: DocRole; words: string[]; vector: Float32Array | null };
 type Job = { job: KnowledgeJob; done: number; total: number; error: string | null };
 type Scored = { passage: Indexed; score: number; lexical: number; similarity: number };
+enum EmbedOutcome {
+  Done = "done",
+  // The model or document instruction changed mid-run.
+  Stale = "stale",
+}
+type Chunking = Pick<RagSettings, "passageChars" | "overlapChars">;
+// The model passages are embedded with, and the key their vectors are stored under.
+type Embedder = { cfg: EmbeddingConfig; key: string; rag: RagSettings };
 
 // Survive dev hot reloads.
 const cache = globalThis as unknown as { kbJobs?: Map<number, Job>; kbIndex?: Map<number, { model: string | null; passages: Indexed[] }> };
@@ -104,7 +112,7 @@ const pasteSchema = z.object({
 // --- documents ---------------------------------------------------------------
 
 export function listDocuments(projectId: number): DocumentView[] {
-  const stats = new Map(documentStats(projectId, resolveEmbedding()?.name ?? null).map((s) => [s.documentId, s]));
+  const stats = new Map(documentStats(projectId, embedder()?.key ?? null).map((s) => [s.documentId, s]));
   return documentsFor(projectId).map((d) => view(d, stats.get(d.id)?.passages ?? 0, stats.get(d.id)?.embedded ?? 0));
 }
 
@@ -210,7 +218,8 @@ export function setKnowledgeRole(projectId: number, id: number, role: DocRole): 
 export function documentDetail(projectId: number, id: number): { document: DocumentView; text: string; passages: PassageView[] } {
   const doc = ownDocument(projectId, id);
   const rows = passagesOf(id);
-  const embedded = rows.filter((r) => r.model === resolveEmbedding()?.name).length;
+  const key = embedder()?.key;
+  const embedded = rows.filter((r) => r.model === key).length;
   return {
     document: view(doc, rows.length, embedded),
     text: doc.text,
@@ -218,19 +227,22 @@ export function documentDetail(projectId: number, id: number): { document: Docum
   };
 }
 
-// One passage, for a [K12] citation in an answer.
-export function passageDetail(projectId: number, id: number): PassageView {
+// One passage, for a [K12] citation in an answer, with its neighbors in
+// the document to read on.
+export function passageDetail(projectId: number, id: number): PassageDetail {
   const row = passageById(id);
   const doc = row && documentById(row.documentId);
   if (!row || !doc || doc.projectId !== projectId) {
-    throw new InputError(`No passage K${id}`);
+    throw new InputError(`No passage K${id}: the document was removed or re-split`);
   }
 
-  return passageView(row, doc.title, 0);
+  const ids = passagesOf(doc.id).map((p) => p.id);
+  const index = ids.indexOf(id);
+  return { ...passageView(row, doc.title, 0), position: index + 1, total: ids.length, previous: ids[index - 1] ?? null, next: ids[index + 1] ?? null };
 }
 
 async function store(id: number | null, doc: DocumentInput): Promise<DocumentView> {
-  const passages = splitPassages(doc.text);
+  const passages = splitPassages(doc.text, getRagSettings());
   if (passages.length === 0) {
     throw new InputError(`${doc.title}: no text found`);
   }
@@ -251,14 +263,14 @@ async function store(id: number | null, doc: DocumentInput): Promise<DocumentVie
 //   "# Refunds\nIntro\n## Partial\nNever more than captured."
 //   → [{ heading: "Refunds", text: "Intro" },
 //      { heading: "Refunds › Partial", text: "Never more than captured." }]
-function splitPassages(markdown: string): PassageInput[] {
+function splitPassages(markdown: string, size: Chunking): PassageInput[] {
   const passages: PassageInput[] = [];
   const trail: string[] = [];
   let body: string[] = [];
   let inFence = false;
 
   const flush = () => {
-    passages.push(...packSection(trail.filter(Boolean).join(BREADCRUMB), body));
+    passages.push(...packSection(trail.filter(Boolean).join(BREADCRUMB), body, size));
     body = [];
   };
 
@@ -283,26 +295,26 @@ function splitPassages(markdown: string): PassageInput[] {
   return passages;
 }
 
-// A section's blocks packed into passages of about TARGET_CHARS.
-function packSection(heading: string, lines: string[]): PassageInput[] {
-  const blocks = sectionBlocks(lines).flatMap(cutBlock);
+// A section's blocks packed into passages of about passageChars.
+function packSection(heading: string, lines: string[], size: Chunking): PassageInput[] {
+  const blocks = sectionBlocks(lines).flatMap((b) => cutBlock(b, size.passageChars));
   const passages: PassageInput[] = [];
   let current: string[] = [];
-  let size = 0;
+  let used = 0;
 
   for (const block of blocks) {
-    if (size > 0 && size + block.length > TARGET_CHARS) {
+    if (used > 0 && used + block.length > size.passageChars) {
       passages.push({ heading, text: current.join("\n\n") });
       const last = current.at(-1)!;
-      current = last.length <= OVERLAP_CHARS ? [last] : [];
-      size = current.reduce((n, b) => n + b.length, 0);
+      current = last.length <= size.overlapChars ? [last] : [];
+      used = current.reduce((n, b) => n + b.length, 0);
     }
 
     current.push(block);
-    size += block.length;
+    used += block.length;
   }
 
-  if (current.length > 0 && size > 0) {
+  if (current.length > 0 && used > 0) {
     passages.push({ heading, text: current.join("\n\n") });
   }
 
@@ -333,21 +345,22 @@ function sectionBlocks(lines: string[]): string[] {
   return blocks.map((b) => b.trim()).filter(Boolean);
 }
 
-// A block over MAX_BLOCK_CHARS, cut at line ends into TARGET_CHARS pieces.
-function cutBlock(block: string): string[] {
-  if (block.length <= MAX_BLOCK_CHARS) {
+// A block over target × BLOCK_FACTOR, cut at line ends into target-size pieces.
+function cutBlock(block: string, target: number): string[] {
+  const max = Math.floor(target * BLOCK_FACTOR);
+  if (block.length <= max) {
     return [block];
   }
 
   const pieces: string[] = [];
   let piece = "";
   for (const line of block.split("\n")) {
-    if (piece && piece.length + line.length > TARGET_CHARS) {
+    if (piece && piece.length + line.length > target) {
       pieces.push(piece);
       piece = "";
     }
 
-    piece = piece ? `${piece}\n${line.slice(0, MAX_BLOCK_CHARS)}` : line.slice(0, MAX_BLOCK_CHARS);
+    piece = piece ? `${piece}\n${line.slice(0, max)}` : line.slice(0, max);
   }
 
   return [...pieces, piece].filter(Boolean);
@@ -363,14 +376,17 @@ export async function searchKnowledge(projectId: number, query: string, limit: n
 
 // role: only passages of documents with this role; null = all.
 async function ranked(projectId: number, query: string, limit: number, role: DocRole | null = null): Promise<Scored[]> {
-  const cfg = resolveEmbedding();
-  const passages = indexFor(projectId, cfg?.name ?? null).filter((p) => role === null || p.role === role);
+  const rag = getRagSettings();
+  const e = embedder();
+  const passages = indexFor(projectId, e?.key ?? null).filter((p) => role === null || p.role === role);
   if (passages.length === 0 || !query.trim()) {
     return [];
   }
 
-  const lexical = bm25(passages, questionTerms(query).map((t) => t.toLowerCase()));
-  const similarity = cfg && passages.some((p) => p.vector) ? await similarities(cfg, passages, query) : new Map<Indexed, number>();
+  // Meaning only drops word matches once there is meaning to rank by.
+  const similarity = e && passages.some((p) => p.vector) ? await similarities(e, passages, query) : new Map<Indexed, number>();
+  const words = rag.searchMode !== SearchMode.Meaning || similarity.size === 0;
+  const lexical = words ? bm25(passages, questionTerms(query).map((t) => t.toLowerCase())) : new Map<Indexed, number>();
 
   const byWords = [...lexical].filter(([, s]) => s > 0).sort((a, b) => b[1] - a[1]);
   const byMeaning = [...similarity].sort((a, b) => b[1] - a[1]).slice(0, SEMANTIC_POOL);
@@ -381,7 +397,7 @@ async function ranked(projectId: number, query: string, limit: number, role: Doc
 
   return [...fused]
     .map(([passage, score]) => ({ passage, score, lexical: lexical.get(passage) ?? 0, similarity: similarity.get(passage) ?? 0 }))
-    .filter((s) => s.lexical > 0 || s.similarity >= MIN_SIMILARITY)
+    .filter((s) => s.lexical > 0 || s.similarity >= rag.minSimilarity)
     .sort((a, b) => b.score - a.score)
     .slice(0, limit);
 }
@@ -410,8 +426,8 @@ function bm25(passages: Indexed[], terms: string[]): Map<Indexed, number> {
   return scores;
 }
 
-async function similarities(cfg: EmbeddingConfig, passages: Indexed[], query: string): Promise<Map<Indexed, number>> {
-  const [q] = (await embedTexts(cfg, [getEmbeddingSettings().queryPrefix + query])).vectors;
+async function similarities(e: Embedder, passages: Indexed[], query: string): Promise<Map<Indexed, number>> {
+  const [q] = (await embedTexts(e.cfg, [e.rag.queryPrefix + query])).vectors;
   normalize(q);
   return new Map(passages.filter((p) => p.vector).map((p) => [p, dot(q, p.vector!)]));
 }
@@ -441,11 +457,12 @@ function indexFor(projectId: number, model: string | null): Indexed[] {
 // --- embedding ---------------------------------------------------------------
 
 export function knowledgeStatus(projectId: number): KnowledgeStatus {
-  const cfg = resolveEmbedding();
+  const e = embedder();
   const job = jobs.get(projectId);
-  const stats = documentStats(projectId, cfg?.name ?? null);
+  const stats = documentStats(projectId, e?.key ?? null);
   return {
-    semantic: cfg !== null,
+    semantic: e !== null,
+    model: e?.cfg.name ?? null,
     job: job?.job ?? KnowledgeJob.Idle,
     done: job?.done ?? 0,
     total: job?.total ?? 0,
@@ -463,16 +480,21 @@ export function embedKnowledge(projectId: number): void {
 }
 
 function embedLater(projectId: number): void {
-  const cfg = resolveEmbedding();
-  if (!cfg || jobs.get(projectId)?.job === KnowledgeJob.Embedding) {
+  const e = embedder();
+  if (!e || jobs.get(projectId)?.job === KnowledgeJob.Embedding) {
     return;
   }
 
-  const job: Job = { job: KnowledgeJob.Embedding, done: 0, total: countUnembedded(projectId, cfg.name), error: null };
+  // A run whose model or instruction changed meanwhile stops, and a new
+  // run starts with the new settings.
+  const job: Job = { job: KnowledgeJob.Embedding, done: 0, total: countUnembedded(projectId, e.key), error: null };
   jobs.set(projectId, job);
-  void embedAll(projectId, cfg, job).then(
-    () => {
+  void embedAll(projectId, e, job).then(
+    (outcome) => {
       job.job = KnowledgeJob.Idle;
+      if (outcome === EmbedOutcome.Stale) {
+        embedLater(projectId);
+      }
     },
     (e: unknown) => {
       job.job = KnowledgeJob.Failed;
@@ -483,12 +505,16 @@ function embedLater(projectId: number): void {
 
 // Batch by batch, so a failed run keeps what it embedded. Passages added
 // meanwhile are picked up by the same loop.
-async function embedAll(projectId: number, cfg: EmbeddingConfig, job: Job): Promise<void> {
+async function embedAll(projectId: number, e: Embedder, job: Job): Promise<EmbedOutcome> {
   const titles = new Map(documentsFor(projectId).map((d) => [d.id, d.title]));
   for (;;) {
-    const batch = unembedded(projectId, cfg.name, EMBED_BATCH);
+    if (embedder()?.key !== e.key) {
+      return EmbedOutcome.Stale;
+    }
+
+    const batch = unembedded(projectId, e.key, e.rag.batchSize);
     if (batch.length === 0) {
-      break;
+      return EmbedOutcome.Done;
     }
 
     const missing = batch.filter((p) => !titles.has(p.documentId));
@@ -496,13 +522,68 @@ async function embedAll(projectId: number, cfg: EmbeddingConfig, job: Job): Prom
       documentsFor(projectId).forEach((d) => titles.set(d.id, d.title));
     }
 
-    const texts = batch.map((p) => `${passageLabel(titles.get(p.documentId) ?? "", p.heading)}\n\n${p.text}`);
-    const { vectors } = await embedTexts(cfg, texts);
-    setVectors(cfg.name, batch.map((p, i) => ({ id: p.id, vector: vectors[i] })));
+    const texts = batch.map((p) => `${e.rag.documentPrefix}${passageLabel(titles.get(p.documentId) ?? "", p.heading)}\n\n${p.text}`);
+    const { vectors } = await embedTexts(e.cfg, texts);
+    setVectors(e.key, batch.map((p, i) => ({ id: p.id, vector: vectors[i] })));
     job.done += batch.length;
     job.total = Math.max(job.total, job.done);
     indexes.delete(projectId);
   }
+}
+
+// The knowledge base's embedding model; null when searching by words only.
+function embedder(): Embedder | null {
+  const rag = getRagSettings();
+  const cfg = rag.searchMode === SearchMode.Words ? null : resolveKnowledgeEmbedding();
+  if (!cfg) {
+    return null;
+  }
+
+  const instruction = rag.documentPrefix ? `${INSTRUCTION_MARK}${contentHash(rag.documentPrefix).slice(0, INSTRUCTION_HASH_CHARS)}` : "";
+  return { cfg, key: cfg.name + instruction, rag };
+}
+
+// --- settings ------------------------------------------------------------------
+
+export type RagSaveResult = { dimensions: number | null; resplit: number };
+
+// Tests the knowledge base's own embedding model, saves the settings,
+// re-splits every document when the passage size changed, and embeds
+// what lacks a vector of the (new) model in the background.
+export async function saveRetrieval(input: RagSettings): Promise<RagSaveResult> {
+  const before = getRagSettings();
+  if (input.providerId !== null && !input.model.trim()) {
+    throw new InputError("Enter the embedding model id, e.g. microsoft/harrier-oss-v1-0.6b");
+  }
+
+  const dimensions = input.providerId === null ? null : await testEmbedding(input.providerId, input.model);
+  const after = saveRagSettings(input);
+  const resized = after.passageChars !== before.passageChars || after.overlapChars !== before.overlapChars;
+  const resplit = resized ? resplitAll(after) : 0;
+
+  indexes.clear();
+  allProjects().forEach((p) => embedLater(p.id));
+  return { dimensions, resplit };
+}
+
+// Every document split again from its stored text. Passage ids change:
+// older [K<id>] citations no longer open.
+function resplitAll(size: Chunking): number {
+  let count = 0;
+  for (const project of allProjects()) {
+    for (const doc of documentsFor(project.id)) {
+      const passages = splitPassages(doc.text, size).slice(0, MAX_PASSAGES);
+      if (passages.length === 0) {
+        continue;
+      }
+
+      const { projectId, title, format, source, role, sourcePath, bytes, hash, text } = doc;
+      saveDocument(doc.id, { projectId, title, format, source, role, sourcePath, bytes, hash, text }, passages);
+      count++;
+    }
+  }
+
+  return count;
 }
 
 // --- assistant ---------------------------------------------------------------

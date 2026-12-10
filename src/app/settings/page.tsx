@@ -9,13 +9,14 @@ import { PromptsSection } from "@/components/settings/prompts-section";
 import { ReviewSettingsForm } from "@/components/settings/review-settings-form";
 import { SandboxSection } from "@/components/settings/sandbox-section";
 import { EmbeddingSection } from "@/components/settings/embedding-section";
+import { KnowledgeSection } from "@/components/settings/knowledge-section";
 import { ProviderKind } from "@/lib/domain";
-import { getEmbeddingSettings, getSandboxStatus, getSettings, listModelOptions, listPrompts, listProviders } from "./actions";
+import { getEmbeddingSettings, getRagSettings, getSandboxStatus, getSettings, listModelOptions, listPrompts, listProviders } from "./actions";
 
 // Settings:
 //   setup steps (until a default model exists)
 //   providers ─< models
-//   review settings, prompts, semantic search, code sandbox
+//   review settings, prompts, semantic search, knowledge base, code sandbox
 export default function SettingsPage() {
   return (
     <main className="mx-auto w-full max-w-4xl px-4 py-8">
@@ -32,13 +33,14 @@ export default function SettingsPage() {
 }
 
 async function SettingsView() {
-  const [providers, settings, models, sandbox, prompts, embedding] = await Promise.all([
+  const [providers, settings, models, sandbox, prompts, embedding, rag] = await Promise.all([
     listProviders(),
     getSettings(),
     listModelOptions(),
     getSandboxStatus(),
     listPrompts(),
     getEmbeddingSettings(),
+    getRagSettings(),
   ]);
 
   // Anthropic has no embeddings API.
@@ -90,6 +92,10 @@ async function SettingsView() {
         <EmbeddingSection key={JSON.stringify(embedding)} settings={embedding} providers={embeddingProviders} />
       </Section>
 
+      <Section id="knowledge" title="Knowledge base">
+        <KnowledgeSection key={JSON.stringify(rag)} settings={rag} providers={embeddingProviders} codeModel={embedding.model} />
+      </Section>
+
       <Section title="Code sandbox">
         <SandboxSection key={JSON.stringify(sandbox)} status={sandbox} />
       </Section>
@@ -126,9 +132,9 @@ function SetupSteps({ steps }: { steps: Step[] }) {
   );
 }
 
-function Section({ title, action, children }: { title: string; action?: React.ReactNode; children: React.ReactNode }) {
+function Section({ id, title, action, children }: { id?: string; title: string; action?: React.ReactNode; children: React.ReactNode }) {
   return (
-    <section className="flex flex-col gap-3">
+    <section id={id} className="flex scroll-mt-4 flex-col gap-3">
       <header className="flex items-center justify-between gap-2">
         <h2 className="text-sm font-medium">{title}</h2>
         {action}

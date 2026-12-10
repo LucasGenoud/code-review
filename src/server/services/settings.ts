@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { DOC_QUERY_INSTRUCTION, RAG_LIMITS, SearchMode, type RagSettings } from "@/lib/knowledge";
 import { readSetting, writeSetting } from "@/server/drivers/settingStore";
 import { instruction, PROMPT_DEFAULTS, PromptKey } from "./review/prompts";
 
@@ -11,6 +12,7 @@ enum Key {
   EmbeddingProvider = "embedding_provider_id",
   EmbeddingModel = "embedding_model",
   EmbeddingQueryPrefix = "embedding_query_prefix",
+  Rag = "rag",
 }
 
 const DEFAULT_SANDBOX_TIMEOUT = 10;
@@ -119,6 +121,55 @@ export function saveEmbeddingSettings(input: EmbeddingSettings): void {
   writeSetting(Key.EmbeddingProvider, s.providerId === null ? "" : String(s.providerId));
   writeSetting(Key.EmbeddingModel, s.model);
   writeSetting(Key.EmbeddingQueryPrefix, s.queryPrefix);
+}
+
+// --- knowledge base retrieval -------------------------------------------------
+
+const INSTRUCT = "Instruct:";
+
+const RAG_DEFAULTS: Omit<RagSettings, "queryPrefix"> = {
+  providerId: null,
+  model: "",
+  documentPrefix: "",
+  batchSize: 64,
+  passageChars: 1_500,
+  overlapChars: 300,
+  searchMode: SearchMode.Hybrid,
+  minSimilarity: 0.3,
+  questionPassages: 4,
+  docsPassages: 8,
+};
+
+const between = (limits: { min: number; max: number }) => z.number().min(limits.min).max(limits.max);
+const ragSchema = z.object({
+  providerId: z.number().int().nullable(),
+  model: z.string().trim().max(200),
+  queryPrefix: z.string().max(1000),
+  documentPrefix: z.string().max(1000),
+  batchSize: between(RAG_LIMITS.batchSize).int(),
+  passageChars: between(RAG_LIMITS.passageChars).int(),
+  overlapChars: between(RAG_LIMITS.overlapChars).int(),
+  searchMode: z.enum(SearchMode),
+  minSimilarity: between(RAG_LIMITS.minSimilarity),
+  questionPassages: between(RAG_LIMITS.questionPassages).int(),
+  docsPassages: between(RAG_LIMITS.docsPassages).int(),
+});
+
+// Stored values over the defaults. Until saved, the query instruction
+// follows the code search model's: a documentation task for an
+// instruction-aware model, e.g. nomic's "search_query: " as is.
+export function getRagSettings(): RagSettings {
+  const code = getEmbeddingSettings().queryPrefix;
+  const defaults = { ...RAG_DEFAULTS, queryPrefix: code.startsWith(INSTRUCT) ? DOC_QUERY_INSTRUCTION : code };
+  const stored = ragSchema.partial().safeParse(JSON.parse(readSetting(Key.Rag) ?? "{}"));
+  return { ...defaults, ...(stored.success ? stored.data : {}) };
+}
+
+export function saveRagSettings(input: RagSettings): RagSettings {
+  const s = ragSchema.parse(input);
+  const settings = { ...s, model: s.providerId === null ? "" : s.model, overlapChars: Math.min(s.overlapChars, Math.floor(s.passageChars / 2)) };
+  writeSetting(Key.Rag, JSON.stringify(settings));
+  return settings;
 }
 
 // --- prompts ---------------------------------------------------------------
