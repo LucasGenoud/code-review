@@ -8,7 +8,6 @@ import { afterAll, beforeAll, expect, it } from "vitest";
 import { ProviderKind } from "@/lib/domain";
 import type { Model, Project } from "@/server/drivers/schema";
 import { exploreTools, type AgentTeam } from "./explore";
-import { createSharedMemory } from "./sharedMemory";
 import type { ResolvedModel } from "./providers";
 
 // An explorer against a fake OpenAI-compatible server: it gets the
@@ -58,7 +57,7 @@ it("runs an explorer on the assignment and counts its tokens", async () => {
   execFileSync("git", ["init", "-q", "-b", "main"], { cwd: repo });
   execFileSync("git", ["add", "."], { cwd: repo });
 
-  const team: AgentTeam = { spent: { input: 0, output: 0 }, spawned: 0, maxAgents: 1, memory: createSharedMemory() };
+  const team: AgentTeam = { spent: { input: 0, output: 0 }, spawned: 0, maxAgents: 1, memory: { threadId: 1 } };
   const view = { project: { id: 1, path: repo, name: "shop" } as Project, review: null };
   const { explore } = exploreTools(view, model, team);
   const report = await explore.run({ assignment: "How do sessions expire?", focus: "src/auth/**" });

@@ -40,7 +40,7 @@ const EXPLORER = (project: string, steps: number, knowledge: boolean) => `You ar
 - You have about ${steps} tool rounds. Stop as soon as you can report with evidence.
 ${knowledge ? KNOWLEDGE_METHOD : ""}
 ## Shared memory
-Other explorers work on the same question in parallel, and the engineer reads what you all record.
+Other explorers work on the same question in parallel, and the engineer reads what you all record; the memory is kept for the rest of the conversation.
 - In your first step, call shared_memory_read without keys, with your first searches: reuse what is recorded instead of re-reading that code.
 - Record each durable finding as soon as you have it with shared_memory_write: a short path-like key (e.g. auth/session-expiry) and the fact with path:line. Facts other agents need, not your working notes.
 

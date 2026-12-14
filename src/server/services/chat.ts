@@ -31,7 +31,7 @@ import { memoryContext, noteTools } from "./notes";
 import { relevantCode } from "./retrieval";
 import { semanticSearch } from "./semanticIndex";
 import { runCode, usableLanguages } from "./sandbox";
-import { createSharedMemory, sharedMemoryTools } from "./sharedMemory";
+import { sharedMemoryIndex, sharedMemoryTools, type SharedMemory } from "./sharedMemory";
 import { getAgentSettings, getRagSettings } from "./settings";
 import { rangeLabel } from "./reviews";
 import type { RulesSnapshot } from "./rules";
@@ -87,6 +87,8 @@ const DOCS_SEED_FACTOR = 2;
 const WRITES_CODE = new Set([ChatMode.Plan, ChatMode.Implement]);
 // Semantic search chunks fused into the seed.
 const SEED_SEMANTIC_HITS = 12;
+const MEMORY_HEADING = `## Shared memory
+Keys you and the explorers recorded earlier in this conversation; shared_memory_read returns full values. They may be outdated. Not shown to the developer.`;
 const SEED_HEADING = `## Likely relevant code
 Found by matching the question's words against the repository; lexical, so it can miss synonyms or include noise. Not shown to the developer.`;
 // The answer is forced once the conversation fills this share of the window.
@@ -223,7 +225,7 @@ export async function chatResponse(reviewId: number, messages: UIMessage[], mode
   }
 
   const model = resolveModel(review.modelId);
-  const setup = await turnSetup({ project, review }, model, parseMode(mode), reviewContext(review), messages);
+  const setup = await turnSetup({ project, review }, model, parseMode(mode), reviewContext(review), messages, { reviewId });
 
   // The question is kept even if the answer never completes.
   saveMessages({ reviewId }, messages);
@@ -290,7 +292,7 @@ export async function projectChatResponse(projectId: number, threadId: number, m
   }
 
   const model = resolveModel(project.modelId);
-  const setup = await turnSetup({ project, review: null }, model, parseMode(mode), "", messages);
+  const setup = await turnSetup({ project, review: null }, model, parseMode(mode), "", messages, { threadId });
 
   saveMessages({ threadId }, messages);
   const key = threadKey(threadId);
@@ -403,7 +405,8 @@ function parseMode(mode: unknown): ChatMode {
 }
 
 // Instructions, tools, budget and model-side history of one chat turn.
-async function turnSetup(view: RepoView, model: ResolvedModel, mode: ChatMode, context: string, messages: UIMessage[]) {
+// `memory`: the conversation whose shared memory the agents use.
+async function turnSetup(view: RepoView, model: ResolvedModel, mode: ChatMode, context: string, messages: UIMessage[], memory: SharedMemory) {
   const toolCalling = model.model.toolCalling;
   const contextWindow = model.model.contextWindow;
   const mapChars = Math.min(MAX_MAP_CHARS, Math.floor(contextWindow * MAP_SHARE * CHARS_PER_TOKEN));
@@ -420,15 +423,17 @@ async function turnSetup(view: RepoView, model: ResolvedModel, mode: ChatMode, c
 
   // Explorer sub-agents and the memory they share with the model; their
   // tokens are counted into the answer's. No explorers at a limit of 0.
-  const team: AgentTeam = { spent: { input: 0, output: 0 }, spawned: 0, maxAgents: getAgentSettings().maxAgents, memory: createSharedMemory() };
-  const agentTools = team.maxAgents > 0 ? { ...exploreTools(view, model, team), ...sharedMemoryTools(team.memory) } : {};
-  const memory = memoryContext(view.project.id, Math.min(MAX_MEMORY_CHARS, Math.floor(contextWindow * MEMORY_SHARE * CHARS_PER_TOKEN)));
+  const team: AgentTeam = { spent: { input: 0, output: 0 }, spawned: 0, maxAgents: getAgentSettings().maxAgents, memory };
+  const agents = toolCalling && team.maxAgents > 0;
+  const agentTools = agents ? { ...exploreTools(view, model, team), ...sharedMemoryTools(memory) } : {};
+  const memoryIndex = agents ? sharedMemoryIndex(memory) : "";
+  const notes = memoryContext(view.project.id, Math.min(MAX_MEMORY_CHARS, Math.floor(contextWindow * MEMORY_SHARE * CHARS_PER_TOKEN)));
   const knowledgeListChars = Math.min(MAX_KNOWLEDGE_LIST_CHARS, Math.floor(contextWindow * KNOWLEDGE_LIST_SHARE * CHARS_PER_TOKEN));
   const instructions = chatInstructions({
     mode,
     project: view.project,
     context,
-    memory: memory.text,
+    memory: notes.text,
     knowledge: knowledgeContext(view.project.id, knowledgeListChars),
     guides: WRITES_CODE.has(mode) ? knowledgeContext(view.project.id, knowledgeListChars, DocRole.Guide) : "",
     repoMap: map,
@@ -439,8 +444,8 @@ async function turnSetup(view: RepoView, model: ResolvedModel, mode: ChatMode, c
 
   return {
     instructions,
-    history: withSeed(trimToolOutputs(messages), [seed && `${SEED_HEADING}\n${seed}`, ...passages]),
-    tools: toolCalling ? { ...repoTools(view, ToolScope.Chat), ...semanticTools(view), ...knowledgeTools(view.project.id), ...agentTools, ...(memory.omitted ? noteTools(view.project.id) : {}), ...sandboxTools(view.project, languages) } : {},
+    history: withSeed(trimToolOutputs(messages), [memoryIndex && `${MEMORY_HEADING}\n${memoryIndex}`, seed && `${SEED_HEADING}\n${seed}`, ...passages]),
+    tools: toolCalling ? { ...repoTools(view, ToolScope.Chat), ...semanticTools(view), ...knowledgeTools(view.project.id), ...agentTools, ...(notes.omitted ? noteTools(view.project.id) : {}), ...sandboxTools(view.project, languages) } : {},
     toolUsage: team.spent,
     budget: { steps: MODE_STEPS[mode], contextTokens: Math.floor(model.model.contextWindow * CONTEXT_SHARE) },
   };

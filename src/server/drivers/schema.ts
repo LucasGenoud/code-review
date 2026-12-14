@@ -285,6 +285,19 @@ export const chatMessages = sqliteTable("chat_messages", {
   message: text("message").notNull(),
 });
 
+// Shared memory of a chat's agents: one key-value pair of a review's chat
+// or a codebase thread. id: "<chat prefix><key>", e.g. "t3:auth/expiry".
+export const sharedMemory = sqliteTable("shared_memory", {
+  id: text("id").primaryKey(),
+  reviewId: integer("review_id").references(() => reviews.id, { onDelete: "cascade" }),
+  threadId: integer("thread_id").references(() => chatThreads.id, { onDelete: "cascade" }),
+  key: text("key").notNull(),
+  value: text("value").notNull(),
+  updatedAt: integer("updated_at", { mode: "timestamp" })
+    .notNull()
+    .$defaultFn(() => new Date()),
+});
+
 // Persist exact file versions so undo survives reloads and preserves whitespace.
 export const appliedFixes = sqliteTable("applied_fixes", {
   findingId: integer("finding_id").primaryKey().notNull().references(() => findings.id, { onDelete: "cascade" }),

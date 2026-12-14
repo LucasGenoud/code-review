@@ -1,6 +1,6 @@
-import { asc, desc, eq, inArray } from "drizzle-orm";
+import { asc, count, desc, eq, inArray } from "drizzle-orm";
 import { getDb } from "./db";
-import { chatMessages, chatThreads, type ChatThreadRow } from "./schema";
+import { chatMessages, chatThreads, sharedMemory, type ChatThreadRow } from "./schema";
 
 // A review's chat, or one codebase Q&A conversation.
 export type ChatThread = { reviewId: number } | { threadId: number };
@@ -94,4 +94,41 @@ export function renameThread(id: number, title: string): void {
 
 export function deleteThread(id: number): void {
   getDb().delete(chatThreads).where(eq(chatThreads.id, id)).run();
+}
+
+// --- shared memory of a chat's agents ----------------------------------------
+
+function memoryFilter(thread: ChatThread) {
+  return "reviewId" in thread ? eq(sharedMemory.reviewId, thread.reviewId) : eq(sharedMemory.threadId, thread.threadId);
+}
+
+// Key-value pairs, sorted by key.
+export function memoryEntries(thread: ChatThread): { key: string; value: string }[] {
+  return getDb()
+    .select({ key: sharedMemory.key, value: sharedMemory.value })
+    .from(sharedMemory)
+    .where(memoryFilter(thread))
+    .orderBy(asc(sharedMemory.key))
+    .all();
+}
+
+export function memorySize(thread: ChatThread): number {
+  return getDb().select({ n: count() }).from(sharedMemory).where(memoryFilter(thread)).get()?.n ?? 0;
+}
+
+export function hasMemoryEntry(thread: ChatThread, key: string): boolean {
+  return Boolean(getDb().select({ id: sharedMemory.id }).from(sharedMemory).where(eq(sharedMemory.id, `${idPrefix(thread)}${key}`)).get());
+}
+
+export function writeMemoryEntry(thread: ChatThread, key: string, value: string): void {
+  const updatedAt = new Date();
+  getDb()
+    .insert(sharedMemory)
+    .values({ id: `${idPrefix(thread)}${key}`, ...thread, key, value, updatedAt })
+    .onConflictDoUpdate({ target: sharedMemory.id, set: { value, updatedAt } })
+    .run();
+}
+
+export function deleteMemoryEntry(thread: ChatThread, key: string): void {
+  getDb().delete(sharedMemory).where(eq(sharedMemory.id, `${idPrefix(thread)}${key}`)).run();
 }
