@@ -13,7 +13,9 @@ import { defineTool, streamChat, type ModelConfig } from "./llm";
 // asked "stall", it announces a next step without a tool call until nudged;
 // asked "drift", the same after a long analysis, mid-paragraph; asked
 // "quiet", it stops with a phrasing only a judge recognizes; asked
-// "stubborn", it stalls until tools are off. Non-streamed requests are the
+// "stubborn", it stalls until tools are off; asked "ghost-<reason>", it
+// calls `ping` once, then returns nothing with finish reason <reason>
+// until nudged. Non-streamed requests are the
 // stall judge's: it says CONTINUE to QUIETED, else ANSWER.
 // Otherwise it answers "Hi".
 const DROP = "drop";
@@ -30,6 +32,10 @@ const QUIET = "quiet";
 const QUIETED = "The parser reads the flag, and the remaining question is who sets it before the call";
 const STUBBORN = "stubborn";
 const TOOLS_OFF = '"tool_choice":"none"';
+// After a tool result, some OpenAI-compatible servers end the next step
+// empty with a reason other than "stop" ("none" = no finish chunk).
+const GHOST = "ghost-";
+const GHOST_REASONS = ["tool_calls", "function_call", "none"];
 const NUDGED = "Automatic note";
 let requests = 0;
 let judged = 0;
@@ -83,6 +89,19 @@ beforeAll(async () => {
     }
 
     const toolResults = body.split('"role":"tool"').length - 1;
+    const ghost = GHOST_REASONS.find((r) => body.includes(GHOST + r));
+    if (ghost && toolResults === 0) {
+      const call = { index: 0, id: "g0", type: "function", function: { name: "ping", arguments: "{}" } };
+      res.end(`${chunk({ role: "assistant", tool_calls: [call] })}${chunk({}, "tool_calls")}data: [DONE]\n\n`);
+      return;
+    }
+
+    if (ghost && !body.includes(NUDGED)) {
+      const finish = ghost === "none" ? "" : chunk({}, ghost);
+      res.end(`${chunk({ role: "assistant", content: "" })}${finish}data: [DONE]\n\n`);
+      return;
+    }
+
     if (body.includes(TOOLS) && toolResults < TOOL_ROUNDS) {
       const call = { index: 0, id: `c${toolResults}`, type: "function", function: { name: "ping", arguments: "{}" } };
       res.end(`${chunk({ role: "assistant", tool_calls: [call] })}${chunk({}, "tool_calls")}data: [DONE]\n\n`);
@@ -210,6 +229,17 @@ describe("streamChat", () => {
     expect(saved.filter((m) => m.role === "assistant")).toHaveLength(1);
     expect((answer?.metadata as ChatMetadata).stop).toBe(ChatStop.Done);
     expect(spent).toEqual({ input: 0, output: 0 });
+  });
+
+  it.each(GHOST_REASONS)("nudges a model that returns nothing after a tool call (%s)", async (reason) => {
+    const ping = defineTool({ description: "ping", input: z.object({}), run: async () => "pong" });
+    let saved: UIMessage[] = [];
+    const response = await streamChat(cfg, { instructions: "", messages: [userMessage("u", GHOST + reason)], tools: { ping }, onEnd: (all) => (saved = all) });
+    await response.text();
+
+    const answer = saved.at(-1);
+    expect(answer?.parts.some((p) => p.type === "text" && p.text === "Hi")).toBe(true);
+    expect((answer?.metadata as ChatMetadata).stop).toBe(ChatStop.Done);
   });
 
   it("forces an answer once nudges run out", async () => {

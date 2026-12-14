@@ -85,6 +85,11 @@ const ANNOUNCES = /^(let me(?! know)|let's|i'll|i will|i'm going to|i am going t
 const TRAILS_OFF = /(:|…|\.\.\.)$/;
 const MAX_ANNOUNCE_CHARS = 2000;
 const SENTENCE_END = /(?<=[.!?])\s+/;
+// Stops that end the turn for a reason the client shows. Any other stop
+// without a tool call can be a stall: after a tool result, some
+// OpenAI-compatible servers return nothing with "tool_calls", null or no
+// finish reason at all.
+const FINAL_REASONS: ReadonlySet<FinishReason> = new Set(["length", "content-filter"]);
 
 // Stops the pattern can't tell from an answer go to the model, e.g. "The
 // remaining question is who sets the flag" (stall) vs "The flag is set in
@@ -399,7 +404,7 @@ async function* chatParts(cfg: ModelConfig, req: ChatRequest, budget: Budget, st
 // True when a step ended the turn mid-work: the pattern first, then the
 // judge. Judge tokens go to `spent`; a failed judge counts as an answer.
 async function stalled(cfg: ModelConfig, reason: FinishReason, step: { text: string; toolCalls: unknown[] }, spent: Usage, signal?: AbortSignal): Promise<boolean> {
-  if (reason !== "stop" || step.toolCalls.length > 0) {
+  if (FINAL_REASONS.has(reason) || step.toolCalls.length > 0) {
     return false;
   }
 
@@ -424,7 +429,7 @@ async function stalled(cfg: ModelConfig, reason: FinishReason, step: { text: str
 // True when a step ended the turn without a tool call or an answer: empty
 // text, or a short text whose last sentence announces a next step.
 function stoppedShort(reason: FinishReason, step: { text: string; toolCalls: unknown[] }): boolean {
-  if (reason !== "stop" || step.toolCalls.length > 0) {
+  if (FINAL_REASONS.has(reason) || step.toolCalls.length > 0) {
     return false;
   }
 
