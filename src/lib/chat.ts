@@ -124,3 +124,6 @@ export function citedFiles(text: string): CitedFile[] {
 
   return [...seen].map(([path, line]) => ({ path, line }));
 }
+
+// Explorer sub-agents the chat may spawn per answer (Settings → Assistant).
+export const AGENT_LIMITS = { min: 0, max: 20 };

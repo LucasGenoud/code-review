@@ -2,7 +2,7 @@ import { expect, it } from "vitest";
 import { ChatMode } from "@/lib/chat";
 import { chatInstructions, MODE_STEPS } from "./chatPrompts";
 
-const base = { project: { name: "shop", description: "" }, context: "", memory: "", guides: "", repoMap: "src/", languages: [], tools: true };
+const base = { project: { name: "shop", description: "" }, context: "", memory: "", guides: "", repoMap: "src/", languages: [], tools: true, maxAgents: 4 };
 
 it("lists knowledge base documents with how to use them", () => {
   const text = chatInstructions({ ...base, mode: ChatMode.Ask, knowledge: "- #3 Payments spec (pdf, 12 passages): Refunds" });
@@ -37,4 +37,12 @@ it("answers Docs mode from the documents", () => {
 
   expect(text).toContain("## Task: answer from the knowledge base");
   expect(text).not.toContain("## Coding guides");
+});
+
+it("offers sub-agents and shared memory only with a limit above 0", () => {
+  const text = chatInstructions({ ...base, mode: ChatMode.Ask, knowledge: "" });
+
+  expect(text).toContain("## Sub-agents and shared memory");
+  expect(text).toContain("at most 4 explorers");
+  expect(chatInstructions({ ...base, mode: ChatMode.Ask, knowledge: "", maxAgents: 0 })).not.toContain("explore");
 });

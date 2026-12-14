@@ -24,3 +24,12 @@ it("saves, lists and resets an edited prompt", async () => {
 
   expect(() => settings.savePrompt("prompt_nope" as PromptKey, "x")).toThrow();
 });
+
+it("saves the sub-agent limit within bounds", async () => {
+  const settings = await import("./settings");
+
+  expect(settings.getAgentSettings().maxAgents).toBe(6);
+  settings.saveAgentSettings({ maxAgents: 0 });
+  expect(settings.getAgentSettings().maxAgents).toBe(0);
+  expect(() => settings.saveAgentSettings({ maxAgents: 21 })).toThrow();
+});

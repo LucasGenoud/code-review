@@ -7,16 +7,18 @@ import { ProviderCard } from "@/components/settings/provider-card";
 import { ProviderDialog } from "@/components/settings/provider-dialog";
 import { PromptsSection } from "@/components/settings/prompts-section";
 import { ReviewSettingsForm } from "@/components/settings/review-settings-form";
+import { AssistantSection } from "@/components/settings/assistant-section";
 import { SandboxSection } from "@/components/settings/sandbox-section";
 import { EmbeddingSection } from "@/components/settings/embedding-section";
 import { KnowledgeSection } from "@/components/settings/knowledge-section";
 import { ProviderKind } from "@/lib/domain";
-import { getEmbeddingSettings, getRagSettings, getSandboxStatus, getSettings, listModelOptions, listPrompts, listProviders } from "./actions";
+import { getAgentSettings, getEmbeddingSettings, getRagSettings, getSandboxStatus, getSettings, listModelOptions, listPrompts, listProviders } from "./actions";
 
 // Settings:
 //   setup steps (until a default model exists)
 //   providers ─< models
-//   review settings, prompts, semantic search, knowledge base, code sandbox
+//   review settings, prompts, assistant, semantic search, knowledge base,
+//   code sandbox
 export default function SettingsPage() {
   return (
     <main className="mx-auto w-full max-w-4xl px-4 py-8">
@@ -33,7 +35,7 @@ export default function SettingsPage() {
 }
 
 async function SettingsView() {
-  const [providers, settings, models, sandbox, prompts, embedding, rag] = await Promise.all([
+  const [providers, settings, models, sandbox, prompts, embedding, rag, agents] = await Promise.all([
     listProviders(),
     getSettings(),
     listModelOptions(),
@@ -41,6 +43,7 @@ async function SettingsView() {
     listPrompts(),
     getEmbeddingSettings(),
     getRagSettings(),
+    getAgentSettings(),
   ]);
 
   // Anthropic has no embeddings API.
@@ -86,6 +89,10 @@ async function SettingsView() {
 
       <Section title="Prompts">
         <PromptsSection prompts={prompts} />
+      </Section>
+
+      <Section title="Assistant">
+        <AssistantSection key={JSON.stringify(agents)} settings={agents} />
       </Section>
 
       <Section title="Semantic search">

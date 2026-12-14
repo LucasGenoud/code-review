@@ -25,13 +25,14 @@ import { chatInstructions, MODE_STEPS } from "./chatPrompts";
 import { InputError } from "./errors";
 import { resolveModel, type ResolvedModel } from "./providers";
 import { readRepoFile, repoMap, repoTools, semanticTools, ToolScope, type RepoView } from "./repoTools";
-import { exploreTools } from "./explore";
+import { exploreTools, type AgentTeam } from "./explore";
 import { knowledgeContext, knowledgeSeed, knowledgeTools } from "./knowledge";
 import { memoryContext, noteTools } from "./notes";
 import { relevantCode } from "./retrieval";
 import { semanticSearch } from "./semanticIndex";
 import { runCode, usableLanguages } from "./sandbox";
-import { getRagSettings } from "./settings";
+import { createSharedMemory, sharedMemoryTools } from "./sharedMemory";
+import { getAgentSettings, getRagSettings } from "./settings";
 import { rangeLabel } from "./reviews";
 import type { RulesSnapshot } from "./rules";
 
@@ -417,8 +418,10 @@ async function turnSetup(view: RepoView, model: ResolvedModel, mode: ChatMode, c
     question ? knowledgeSeeds(view.project.id, mode, question, knowledgeChars) : [],
   ]);
 
-  // Tokens of explorer sub-agents, counted into the answer's.
-  const toolUsage = { input: 0, output: 0 };
+  // Explorer sub-agents and the memory they share with the model; their
+  // tokens are counted into the answer's. No explorers at a limit of 0.
+  const team: AgentTeam = { spent: { input: 0, output: 0 }, spawned: 0, maxAgents: getAgentSettings().maxAgents, memory: createSharedMemory() };
+  const agentTools = team.maxAgents > 0 ? { ...exploreTools(view, model, team), ...sharedMemoryTools(team.memory) } : {};
   const memory = memoryContext(view.project.id, Math.min(MAX_MEMORY_CHARS, Math.floor(contextWindow * MEMORY_SHARE * CHARS_PER_TOKEN)));
   const knowledgeListChars = Math.min(MAX_KNOWLEDGE_LIST_CHARS, Math.floor(contextWindow * KNOWLEDGE_LIST_SHARE * CHARS_PER_TOKEN));
   const instructions = chatInstructions({
@@ -431,13 +434,14 @@ async function turnSetup(view: RepoView, model: ResolvedModel, mode: ChatMode, c
     repoMap: map,
     languages,
     tools: toolCalling,
+    maxAgents: team.maxAgents,
   });
 
   return {
     instructions,
     history: withSeed(trimToolOutputs(messages), [seed && `${SEED_HEADING}\n${seed}`, ...passages]),
-    tools: toolCalling ? { ...repoTools(view, ToolScope.Chat), ...semanticTools(view), ...knowledgeTools(view.project.id), ...exploreTools(view, model, toolUsage), ...(memory.omitted ? noteTools(view.project.id) : {}), ...sandboxTools(view.project, languages) } : {},
-    toolUsage,
+    tools: toolCalling ? { ...repoTools(view, ToolScope.Chat), ...semanticTools(view), ...knowledgeTools(view.project.id), ...agentTools, ...(memory.omitted ? noteTools(view.project.id) : {}), ...sandboxTools(view.project, languages) } : {},
+    toolUsage: team.spent,
     budget: { steps: MODE_STEPS[mode], contextTokens: Math.floor(model.model.contextWindow * CONTEXT_SHARE) },
   };
 }

@@ -11,7 +11,7 @@ import { attempt } from "../result";
 
 // Settings API: LLM providers, models and app-wide review settings.
 
-export type { AppSettings, EmbeddingSettings, PromptView, SandboxSettings } from "@/server/services/settings";
+export type { AgentSettings, AppSettings, EmbeddingSettings, PromptView, SandboxSettings } from "@/server/services/settings";
 export type { SandboxStatus } from "@/lib/sandbox";
 export type { RagSettings } from "@/lib/knowledge";
 export type { Model, ModelInput, ProviderInput, ProviderView } from "@/server/services/providers";
@@ -70,6 +70,18 @@ export async function getSandboxStatus() {
 
 export async function saveSandboxSettings(input: settings.SandboxSettings) {
   const result = await attempt(() => settings.saveSandboxSettings(input));
+  refresh();
+  return result;
+}
+
+// Explorer sub-agents per chat answer.
+export async function getAgentSettings() {
+  await connection();
+  return settings.getAgentSettings();
+}
+
+export async function saveAgentSettings(input: settings.AgentSettings) {
+  const result = await attempt(() => settings.saveAgentSettings(input));
   refresh();
   return result;
 }

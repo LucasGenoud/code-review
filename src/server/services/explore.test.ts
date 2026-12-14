@@ -7,7 +7,8 @@ import path from "node:path";
 import { afterAll, beforeAll, expect, it } from "vitest";
 import { ProviderKind } from "@/lib/domain";
 import type { Model, Project } from "@/server/drivers/schema";
-import { exploreTools } from "./explore";
+import { exploreTools, type AgentTeam } from "./explore";
+import { createSharedMemory } from "./sharedMemory";
 import type { ResolvedModel } from "./providers";
 
 // An explorer against a fake OpenAI-compatible server: it gets the
@@ -57,12 +58,17 @@ it("runs an explorer on the assignment and counts its tokens", async () => {
   execFileSync("git", ["init", "-q", "-b", "main"], { cwd: repo });
   execFileSync("git", ["add", "."], { cwd: repo });
 
-  const spent = { input: 0, output: 0 };
+  const team: AgentTeam = { spent: { input: 0, output: 0 }, spawned: 0, maxAgents: 1, memory: createSharedMemory() };
   const view = { project: { id: 1, path: repo, name: "shop" } as Project, review: null };
-  const report = await exploreTools(view, model, spent).explore.run({ assignment: "How do sessions expire?", focus: "src/auth/**" });
+  const { explore } = exploreTools(view, model, team);
+  const report = await explore.run({ assignment: "How do sessions expire?", focus: "src/auth/**" });
 
   expect(report).toBe(REPORT);
-  expect(spent).toEqual({ input: 100, output: 10 });
+  expect(team.spent).toEqual({ input: 100, output: 10 });
   expect(lastBody.messages.at(-1)?.content).toContain("How do sessions expire?\n\nStart from: src/auth/**");
-  expect(lastBody.tools?.map((t) => t.function.name)).toContain("read_symbol");
+  expect(lastBody.tools?.map((t) => t.function.name)).toEqual(expect.arrayContaining(["read_symbol", "shared_memory_read", "shared_memory_write"]));
+
+  // Past maxAgents, explorers are refused.
+  expect(await explore.run({ assignment: "Where are tokens stored?", focus: null })).toMatch(/^Error: explorer limit reached \(1 per answer\)/);
+  expect(team.spawned).toBe(1);
 });

@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { AGENT_LIMITS } from "@/lib/chat";
 import { DOC_QUERY_INSTRUCTION, RAG_LIMITS, SearchMode, type RagSettings } from "@/lib/knowledge";
 import { readSetting, writeSetting } from "@/server/drivers/settingStore";
 import { instruction, PROMPT_DEFAULTS, PromptKey } from "./review/prompts";
@@ -13,6 +14,7 @@ enum Key {
   EmbeddingModel = "embedding_model",
   EmbeddingQueryPrefix = "embedding_query_prefix",
   Rag = "rag",
+  MaxAgents = "max_agents",
 }
 
 const DEFAULT_SANDBOX_TIMEOUT = 10;
@@ -91,6 +93,25 @@ export function saveSettings(input: AppSettings): void {
   writeSetting(Key.DefaultModel, s.defaultModelId === null ? "" : String(s.defaultModelId));
   writeSetting(Key.IgnoreGlobs, s.ignoreGlobs);
   writeSetting(Key.PassThreshold, String(s.passThreshold));
+}
+
+// --- assistant sub-agents ----------------------------------------------------
+
+// Explorer sub-agents the chat may spawn per answer; 0 turns them off.
+export type AgentSettings = { maxAgents: number };
+
+const DEFAULT_MAX_AGENTS = 6;
+
+const agentSchema = z.object({ maxAgents: z.number().int().min(AGENT_LIMITS.min).max(AGENT_LIMITS.max) });
+
+export function getAgentSettings(): AgentSettings {
+  const stored = readSetting(Key.MaxAgents);
+  return { maxAgents: stored ? Number(stored) : DEFAULT_MAX_AGENTS };
+}
+
+export function saveAgentSettings(input: AgentSettings): void {
+  const s = agentSchema.parse(input);
+  writeSetting(Key.MaxAgents, String(s.maxAgents));
 }
 
 // --- semantic search ---------------------------------------------------------

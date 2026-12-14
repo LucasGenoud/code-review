@@ -32,7 +32,6 @@ const BASE = (project: string, steps: number) => `You are a senior engineer pair
 - When the attached code misses the concept, call locate once with the identifiers and words the code would use, synonyms included (e.g. a question about "login" → ["login", "signIn", "auth", "session"]), instead of chaining search, list_files and outline.
 - When semantic_search is available and the concept has no obvious name, describe the behavior to it instead of guessing words (e.g. "where a failed payment is retried").
 - Batch: when several reads or searches don't depend on each other, call them all in the same step. Wait for a result only when it decides the next call.
-- Broad questions spanning several areas (a tour, an audit, a flow across layers): split them with explore, several calls in the same step, one self-contained assignment each; they run in parallel and return reports with path:line. Then verify what decides the answer and synthesize. Don't use explore for a lookup you can do in one or two calls.
 - Use the narrowest tool: read_symbol for functions or classes by name, find_usages for callers, search with a glob for exact text, read_file with a line range around a hit. Read whole files only when they are small or you need all of them.
 - For "why is this here", "since when" or "what changed": git_blame on the lines, then git_show on the commit that matters; git_log with path and since for a file's recent history. Quote the commit's reason, don't guess one.
 - Most questions take one to three rounds; you have at most ${steps}. Stop exploring once you can answer with evidence: a precise answer after two rounds beats an exhaustive one after ten.
@@ -143,6 +142,12 @@ These documents set how code is written in this project. What you plan or write 
 Guides (#id title (format, passages): main sections):
 ${guides}`;
 
+// Explorer sub-agents and their shared memory (see explore.ts).
+const AGENTS = (maxAgents: number) => `## Sub-agents and shared memory
+- Broad questions spanning several areas (a tour, an audit, a flow across layers): split them with explore, several calls in the same step, one self-contained assignment each; they run in parallel and return reports with path:line. Then verify what decides the answer and synthesize. Don't use explore for a lookup you can do in one or two calls.
+- You can spawn at most ${maxAgents} explorers for this answer. Spend them on independent areas; calls past the limit are refused.
+- You and the explorers share a key-value memory for this answer: shared_memory_write stores a fact under a path-like key (e.g. auth/session-expiry), shared_memory_read lists keys or returns values. Before spawning, write what the explorers should share (e.g. key "plan": the areas and how they connect). After their reports, read the memory for the findings they recorded beyond their reports.`;
+
 const SANDBOX = (languages: SandboxLanguage[]) => `## Sandbox
 run_code executes code in an isolated sandbox (${languages.join(", ")}): no network, a temporary working directory, the project's working tree read-only at $REPO (Python can import project modules; Node resolves $REPO/node_modules). Use it to confirm or refute a suspected behavior with a minimal, deterministic reproduction, then report what the output shows.`;
 
@@ -161,6 +166,8 @@ type ChatPrompt = {
   languages: SandboxLanguage[];
   // False when the model can't call tools: answer from the prompt.
   tools: boolean;
+  // Explorer sub-agents per answer; 0 = none.
+  maxAgents: number;
 };
 
 export function chatInstructions(p: ChatPrompt): string {
@@ -194,6 +201,10 @@ ${p.memory}`);
     parts.push(`## Repository map\n${p.repoMap}`);
   } else {
     parts.push("## Note\nNo tools are available with this model: answer from this prompt and the conversation, and say what you would need to read.");
+  }
+
+  if (p.tools && p.maxAgents > 0) {
+    parts.push(AGENTS(p.maxAgents));
   }
 
   if (p.languages.length > 0) {
